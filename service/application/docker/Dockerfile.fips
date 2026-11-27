@@ -1,0 +1,152 @@
+# FIPS image of the event management agent.
+# Same app.jar as the regular image (Dockerfile). Differences:
+# - base image: UBI 9 with Red Hat OpenJDK 25, which uses the operating system's FIPS crypto in FIPS mode
+# - OpenTofu: built here from its release tag with the Go FIPS 140-3 module (GOFIPS140)
+# - Solace provider: the provider's FIPS build, downloaded from its GitHub release
+# The build fails unless both Go binaries carry exactly the Go FIPS module and Go version set below.
+
+ARG BASE_IMAGE=registry.access.redhat.com/ubi9/openjdk-25-runtime
+
+# Go toolchain and the Go FIPS 140-3 module (CMVP certificate #5247). Bump GO_IMAGE and GO_VERSION together.
+ARG GO_IMAGE=golang:1.27.4
+ARG GO_VERSION=go1.27.4
+ARG GOFIPS140=v1.0.0-c2097c7c
+ARG GOVULNCHECK_VERSION=v1.10.0
+# report: print govulncheck findings and continue; fail: stop the build on any finding
+ARG GOVULNCHECK_MODE=report
+
+# OpenTofu release tag and the commit it must point to. Bump both together.
+ARG TOFU_VERSION=1.13.10
+ARG TOFU_COMMIT=4dcfb2efaaf7d3e95a92d1c10b7fd000e82bc51f
+
+# Solace provider FIPS build: version, SHA-256 of its zip, and the fingerprint of the key that signs SHA256SUMS
+ARG SOLACE_PROVIDER_VERSION=1.4.1
+ARG SOLACE_PROVIDER_ZIP_SHA256=c0ef6c2f13e4f1f6da4e91b932ee4f33cf9abf2f6cbf835b84d14003f793eeef
+ARG SOLACE_PROVIDER_KEY_FINGERPRINT=8734A47D655E82DC1D07DED3F28E4961FF5F7418
+
+# Build stage. Runs on the build machine's own architecture and cross-compiles (CGO off), so no emulation.
+FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS gofips
+ARG TARGETOS=linux
+ARG TARGETARCH=amd64
+ARG GO_VERSION
+ARG GOFIPS140
+ARG GOVULNCHECK_VERSION
+ARG GOVULNCHECK_MODE
+ARG TOFU_VERSION
+ARG TOFU_COMMIT
+ARG SOLACE_PROVIDER_VERSION
+ARG SOLACE_PROVIDER_ZIP_SHA256
+ARG SOLACE_PROVIDER_KEY_FINGERPRINT
+ENV CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOFIPS140=${GOFIPS140} GOTOOLCHAIN=local GOFLAGS=-mod=readonly
+WORKDIR /src
+
+# OpenTofu: fetch the tagged source and refuse a moved tag
+RUN git clone -q --depth 1 --branch v${TOFU_VERSION} https://github.com/opentofu/opentofu.git tofu && \
+    test "$(git -C tofu rev-parse HEAD)" = "${TOFU_COMMIT}"
+# same flags as the OpenTofu release builds, plus GOFIPS140
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    mkdir -p /out/bin /out/licenses/opentofu && \
+    cd tofu && go build -trimpath -ldflags "-s -w -X 'github.com/opentofu/opentofu/version.dev=no'" -o /out/bin/tofu ./cmd/tofu && \
+    cp LICENSE /out/licenses/opentofu/
+
+# Solace provider: check the signature on SHA256SUMS, the zip against SHA256SUMS and against the pinned SHA-256
+COPY terraform-provider-solacebroker-signing-key.asc /src/provider-key.asc
+RUN set -e; \
+    base="https://github.com/SolaceProducts/terraform-provider-solacebroker/releases/download/v${SOLACE_PROVIDER_VERSION}"; \
+    zip="terraform-provider-solacebroker_fips_${SOLACE_PROVIDER_VERSION}_${TARGETOS}_${TARGETARCH}.zip"; \
+    sums="terraform-provider-solacebroker_${SOLACE_PROVIDER_VERSION}_SHA256SUMS"; \
+    mkdir -p /src/provider && cd /src/provider; \
+    curl -fsSLO "${base}/${zip}"; curl -fsSLO "${base}/${sums}"; curl -fsSLO "${base}/${sums}.sig"; \
+    export GNUPGHOME="$(mktemp -d)"; \
+    gpg -q --import /src/provider-key.asc; \
+    gpg -q --with-colons --fingerprint | grep -q "^fpr:::::::::${SOLACE_PROVIDER_KEY_FINGERPRINT}:$" || \
+      { echo "FAIL: provider signing key is not ${SOLACE_PROVIDER_KEY_FINGERPRINT}" >&2; exit 1; }; \
+    gpg -q --verify "${sums}.sig" "${sums}"; \
+    grep " ${zip}\$" "${sums}" | sha256sum -c -; \
+    echo "${SOLACE_PROVIDER_ZIP_SHA256}  ${zip}" | sha256sum -c -; \
+    python3 -m zipfile -e "${zip}" unzipped; \
+    install -m 0755 "unzipped/terraform-provider-solacebroker_v${SOLACE_PROVIDER_VERSION}" /out/bin/; \
+    mkdir -p /out/licenses/terraform-provider-solacebroker; \
+    cp unzipped/LICENSE unzipped/NOTICE unzipped/third-party-licenses.txt /out/licenses/terraform-provider-solacebroker/
+
+# Check both binaries: exactly this Go FIPS module, this Go version, CGO off. Keep the build info in the image.
+RUN for b in /out/bin/*; do \
+      go version -m "$b" | grep -qE "build[[:space:]]+GOFIPS140=${GOFIPS140}$" || \
+        { echo "FAIL: $b does not contain Go FIPS module ${GOFIPS140}" >&2; exit 1; }; \
+      go version -m "$b" | grep -qE "build[[:space:]]+CGO_ENABLED=0$" || \
+        { echo "FAIL: $b is not built with CGO_ENABLED=0" >&2; exit 1; }; \
+      go version "$b" | grep -qE ": ${GO_VERSION}$" || \
+        { echo "FAIL: $b is not built with ${GO_VERSION}" >&2; exit 1; }; \
+    done && \
+    go version -m /out/bin/* > /out/buildinfo-gofips.txt
+
+# Known Go vulnerabilities in both binaries. GOVULNCHECK_MODE=fail stops the build on any finding.
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    GOOS= GOARCH= go install golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION} && \
+    status=0; \
+    for b in /out/bin/*; do \
+      echo "== $(basename "$b")"; \
+      govulncheck -mode=binary "$b" || status=1; \
+    done > /out/govulncheck.txt 2>&1; \
+    cat /out/govulncheck.txt; \
+    if [ "$status" != 0 ] && [ "${GOVULNCHECK_MODE}" = "fail" ]; then echo "FAIL: govulncheck findings" >&2; exit 1; fi
+
+FROM ${BASE_IMAGE}
+
+# default user name is "emauser"
+# EMA_USER, not USER: the Red Hat base image sets ENV USER=default, which wins over an ARG named USER
+ARG EMA_USER=emauser
+ENV HOME=/home/$EMA_USER
+
+# the Red Hat base image runs as UID 185; creating the user needs root
+USER root
+
+VOLUME /tmp
+
+# create user and directory setup
+# primary group 0 and g=u, so that OpenShift's arbitrary UID (always group 0) can write
+RUN useradd -m -g 0 $EMA_USER && \
+    mkdir -p /opt/ema && \
+    chmod 777 /opt/ema && \
+    mkdir -p /opt/ema/terraform && \
+    chmod 777 /opt/ema/terraform && \
+    chown -R $EMA_USER:0 $HOME && \
+    chown -R $EMA_USER:0 /opt/ema/ && \
+    chmod -R g=u $HOME
+
+WORKDIR /opt/ema
+
+COPY --from=gofips /out/bin/tofu /usr/local/bin/tofu
+
+COPY .terraformrc $HOME/.terraformrc
+# /bin/sh, not /bin/ash: UBI has no ash
+RUN printf '#!/bin/sh\ntofu $*' > /opt/ema/terraform/terraform
+RUN chmod +x /opt/ema/terraform/terraform
+ENV PATH=$PATH:/opt/ema/terraform
+
+# the provider under its release name (.terraformrc dev_overrides finds terraform-provider-solacebroker*)
+ARG SOLACE_PROVIDER_VERSION
+COPY --from=gofips /out/bin/terraform-provider-solacebroker_v${SOLACE_PROVIDER_VERSION} /opt/ema/terraform/
+# build info, govulncheck output and licences of both Go binaries
+COPY --from=gofips /out/buildinfo-gofips.txt /out/govulncheck.txt /opt/ema/fips/
+COPY --from=gofips /out/licenses /opt/ema/fips/licenses
+
+ARG GITHASH
+ARG GITBRANCH
+ARG BUILD_TIMESTAMP
+
+ENV GITHASH="${GITHASH}" \
+    GITBRANCH="${GITBRANCH}" \
+    BUILD_TIMESTAMP="${BUILD_TIMESTAMP}"
+
+# DATAGO-162526: interim mitigation for CVE-2026-114938 (Java4Shell), same as in Dockerfile. Turns off AVX-512 so
+# the JVM can't use the vulnerable Base64 decoder. Remove once the base image ships Java 25.0.5.1+4 or later.
+ENV JDK_JAVA_OPTIONS="-XX:UseAVX=2"
+
+# switch to the created user from root
+USER $EMA_USER
+
+ARG JAR_FILE
+ADD ${JAR_FILE} app.jar
+
+ENTRYPOINT [ "sh", "-c", "java $JAVA_OPTS -Djava.security.egd=file:/dev/./urandom -jar /opt/ema/app.jar $CMD_LINE_ARGS --spring.config.location=file:/config/ema.yml"]

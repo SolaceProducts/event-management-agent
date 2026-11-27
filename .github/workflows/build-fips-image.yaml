@@ -1,0 +1,75 @@
+name: Build FIPS Image
+# Builds the FIPS image (service/application/docker/Dockerfile.fips) and checks that it starts.
+# Build only: nothing is pushed. The FIPS checks run inside the image build (see Dockerfile.fips).
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - '.gitignore'
+      - '**/*.md'
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build_fips_image:
+    name: Build FIPS Image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      IMAGE: event-management-agent-fips:ci
+    steps:
+      - uses: actions/checkout@f43a0e5ff2bd294095638e18286ca9a3d1956744 # v3.6.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          lfs: true
+      - name: Set up JDK 25
+        uses: actions/setup-java@17f84c3641ba7b8f6deff6309fc4c864478f5d62 # v3.14.1
+        with:
+          java-version: 25
+          distribution: 'temurin'
+          cache: 'maven'
+      - name: Build Jar
+        run: |
+          mvn -B install -Dmaven.test.skip=true -Dcheckstyle.skip -Dpmd.skip -Dcpd.skip -Dfindbugs.skip -Dspotbugs.skip \
+            --file service/pom.xml
+      - name: Build FIPS Image
+        working-directory: service/application/docker
+        run: |
+          JAR_VERSION=$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout --file ../pom.xml)
+          JAR_FILE="event-management-agent-${JAR_VERSION}.jar"
+          cp "../target/${JAR_FILE}" .
+          docker build . -f Dockerfile.fips -t "$IMAGE" --platform linux/amd64 \
+            --build-arg JAR_FILE="${JAR_FILE}" \
+            --build-arg GITHASH="$(git rev-parse HEAD)" \
+            --build-arg GITBRANCH="${{ github.head_ref || github.ref_name }}" \
+            --build-arg BUILD_TIMESTAMP="$(date -u)"
+      - name: Check Image
+        run: |
+          docker run --rm --entrypoint sh "$IMAGE" -c 'java -version && ls -l /opt/ema/terraform /opt/ema/fips'
+          # GODEBUG=fips140=only: any crypto outside the Go FIPS module fails. Start OpenTofu, then the provider
+          # (through .terraformrc dev_overrides) by reading its schema.
+          docker run --rm --entrypoint sh -e GODEBUG=fips140=only "$IMAGE" -c '
+            set -e
+            tofu version
+            cd "$(mktemp -d)"
+            printf "terraform {\n  required_providers {\n    solacebroker = { source = \"registry.terraform.io/solaceproducts/solacebroker\" }\n  }\n}\n" > main.tf
+            tofu providers schema -json > /dev/null
+            echo "provider started"'
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### FIPS image build"
+            echo '```'
+            docker run --rm --entrypoint cat "$IMAGE" /opt/ema/fips/govulncheck.txt 2>/dev/null || echo "image not built"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
