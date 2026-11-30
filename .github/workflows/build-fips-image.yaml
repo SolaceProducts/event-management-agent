@@ -43,6 +43,9 @@ jobs:
             --file service/pom.xml
       - name: Build FIPS Image
         working-directory: service/application/docker
+        env:
+          # through env, not ${{ }} in the script: the branch name comes from the PR author
+          GITBRANCH: ${{ github.head_ref || github.ref_name }}
         run: |
           JAR_VERSION=$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout --file ../pom.xml)
           JAR_FILE="event-management-agent-${JAR_VERSION}.jar"
@@ -50,7 +53,7 @@ jobs:
           docker build . -f Dockerfile.fips -t "$IMAGE" --platform linux/amd64 \
             --build-arg JAR_FILE="${JAR_FILE}" \
             --build-arg GITHASH="$(git rev-parse HEAD)" \
-            --build-arg GITBRANCH="${{ github.head_ref || github.ref_name }}" \
+            --build-arg GITBRANCH="$GITBRANCH" \
             --build-arg BUILD_TIMESTAMP="$(date -u)"
       - name: Check Image
         run: |

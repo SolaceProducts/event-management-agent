@@ -5,7 +5,8 @@
 # - Solace provider: the provider's FIPS build, downloaded from its GitHub release
 # The build fails unless both Go binaries carry exactly the Go FIPS module and Go version set below.
 
-ARG BASE_IMAGE=registry.access.redhat.com/ubi9/openjdk-25-runtime
+# Red Hat build tag (version-release), so the JDK and OS packages change only by PR. Java 25.0.5.1+2.
+ARG BASE_IMAGE=registry.access.redhat.com/ubi9/openjdk-25-runtime:1.24-5.1795165358
 
 # Go toolchain and the Go FIPS 140-3 module (CMVP certificate #5247). Bump GO_IMAGE and GO_VERSION together.
 ARG GO_IMAGE=golang:1.27.4
@@ -61,7 +62,10 @@ RUN set -e; \
     gpg -q --import /src/provider-key.asc; \
     gpg -q --with-colons --fingerprint | grep -q "^fpr:::::::::${SOLACE_PROVIDER_KEY_FINGERPRINT}:$" || \
       { echo "FAIL: provider signing key is not ${SOLACE_PROVIDER_KEY_FINGERPRINT}" >&2; exit 1; }; \
-    gpg -q --verify "${sums}.sig" "${sums}"; \
+    # --verify alone accepts a good signature from any imported key; VALIDSIG ends with the signer's primary key
+    gpg -q --status-fd 1 --verify "${sums}.sig" "${sums}" | \
+      grep -q "^\[GNUPG:\] VALIDSIG .* ${SOLACE_PROVIDER_KEY_FINGERPRINT}$" || \
+      { echo "FAIL: ${sums} is not signed by ${SOLACE_PROVIDER_KEY_FINGERPRINT}. If the provider changed its signing key, update terraform-provider-solacebroker-signing-key.asc and SOLACE_PROVIDER_KEY_FINGERPRINT together" >&2; exit 1; }; \
     grep " ${zip}\$" "${sums}" | sha256sum -c -; \
     echo "${SOLACE_PROVIDER_ZIP_SHA256}  ${zip}" | sha256sum -c -; \
     python3 -m zipfile -e "${zip}" unzipped; \
@@ -82,14 +86,22 @@ RUN for b in /out/bin/*; do \
 
 # Known Go vulnerabilities in both binaries. GOVULNCHECK_MODE=fail stops the build on any finding.
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
-    GOOS= GOARCH= go install golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION} && \
-    status=0; \
+    GOOS= GOARCH= go install golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}
+# govulncheck exits 0 with no findings and 3 with findings; anything else means the scan didn't run, which always fails
+RUN set -e; \
+    findings=0; \
+    : > /out/govulncheck.txt; \
     for b in /out/bin/*; do \
-      echo "== $(basename "$b")"; \
-      govulncheck -mode=binary "$b" || status=1; \
-    done > /out/govulncheck.txt 2>&1; \
+      echo "== $(basename "$b")" >> /out/govulncheck.txt; \
+      rc=0; govulncheck -mode=binary "$b" >> /out/govulncheck.txt 2>&1 || rc=$?; \
+      case "$rc" in \
+        0) ;; \
+        3) findings=1 ;; \
+        *) cat /out/govulncheck.txt; echo "FAIL: govulncheck did not run on $b (exit $rc)" >&2; exit 1 ;; \
+      esac; \
+    done; \
     cat /out/govulncheck.txt; \
-    if [ "$status" != 0 ] && [ "${GOVULNCHECK_MODE}" = "fail" ]; then echo "FAIL: govulncheck findings" >&2; exit 1; fi
+    if [ "$findings" = 1 ] && [ "${GOVULNCHECK_MODE}" = "fail" ]; then echo "FAIL: govulncheck findings" >&2; exit 1; fi
 
 FROM ${BASE_IMAGE}
 
