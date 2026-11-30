@@ -112,7 +112,6 @@ eventPortal:
     name: evmr1
     messaging:
       standalone: true
-      rtoSession: false
       enableHeartbeats: false
       testHeartbeats: false
       connections:
@@ -120,7 +119,6 @@ eventPortal:
           authenticationType: ${EP_GATEWAY_AUTH}
           url: ${EP_GATEWAY_URL}
           msgVpn: ${EP_GATEWAY_MSGVPN}
-          trustStoreDir: ${SSL_STORE_DIR}
           users:
             - name: messaging1
               username: ${EP_GATEWAY_USERNAME}

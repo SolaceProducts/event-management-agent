@@ -29,5 +29,5 @@ public class EventPortalProperties {
     private int waitAckScanCompletePollIntervalSec = 3;
 
     private GatewayProperties gateway
-            = new GatewayProperties("standalone", "standalone", new GatewayMessagingProperties(true, false, List.of()));
+            = new GatewayProperties("standalone", "standalone", new GatewayMessagingProperties(true, List.of()));
 }

@@ -21,6 +21,8 @@ public class MessagingServiceConnectionProperties implements Serializable {
 
     private String msgVpn;
 
+    // No longer used. Kept because configs can still set it, and Spring Boot fails at startup on an unknown key
+    // inside a list such as connections[].
     private String trustStoreDir;
 
     private String bootstrapServer;

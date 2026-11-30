@@ -61,7 +61,6 @@ eventPortal:
     name: the ep vmr
     messaging:
       standalone: false
-      rtoSession: false
       enableHeartbeats: true
       testHeartbeats: true
       connections:

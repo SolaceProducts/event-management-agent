@@ -32,7 +32,6 @@ eventPortal:
     name: evmr1
     messaging:
       standalone: true
-      rtoSession: false
       enableHeartbeats: false
       testHeartbeats: false
       connections:
@@ -40,7 +39,6 @@ eventPortal:
           authenticationType: ${EP_GATEWAY_AUTH:basicAuthentication}
           url: ${EP_GATEWAY_URL:tcps://evmr1.messaging.solace.cloud:55443}
           msgVpn: ${EP_GATEWAY_MSGVPN:evmr1}
-          trustStoreDir: ${SSL_STORE_DIR:dir}
           users:
             - name: messaging1
               username: ${EP_GATEWAY_USERNAME:myusername}
