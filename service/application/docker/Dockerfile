@@ -7,10 +7,12 @@ ENV HOME /home/$USER
 
 VOLUME /tmp
 
-# Upgrade libexpat (the installed subpackage of expat) to patch expat CVEs
-# DATAGO-158878: Upgrade brotli-libs to 1.2.1-r0+ (CVE-2026-111497, Node2Shell). The eclipse-temurin
-# Alpine 3.23 base image still ships 1.2.0-r0. Remove once the base image ships >= 1.2.1-r0.
-RUN apk --no-cache upgrade libexpat brotli-libs
+# DATAGO-156209: the eclipse-temurin Alpine base image lags Alpine security fixes (openssl,
+# libexpat, brotli-libs, ...: DATAGO-140112, 158878, 156209), so upgrade all OS packages instead
+# of a hand-picked subset. BUILD_TIMESTAMP is unique per CI build; referencing it here stops the
+# build cache from replaying an old copy of this layer that predates newer Alpine fixes.
+ARG BUILD_TIMESTAMP
+RUN echo "apk upgrade at ${BUILD_TIMESTAMP}" && apk --no-cache upgrade
 
 # create user and directory setup
 RUN adduser -D $USER && \
