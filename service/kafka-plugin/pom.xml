@@ -111,10 +111,14 @@
             <artifactId>kafka-clients</artifactId>
             <version>${kafka-clients.version}</version>
         </dependency>
+        <!-- Fix CVE-2026-108106 (HIGH 8.7, unbounded memory allocation / OOM DoS),
+             CVE-2026-93451 (MEDIUM 6.5, buffer overflow in uncompress*Array), and
+             CVE-2026-116590 (MEDIUM 5.9, JVM crash via unchecked memcpy range):
+             snappy-java 1.1.10.5 -> 1.1.10.9. Patch release; no API changes. -->
         <dependency>
             <groupId>org.xerial.snappy</groupId>
             <artifactId>snappy-java</artifactId>
-            <version>1.1.10.5</version>
+            <version>1.1.10.9</version>
         </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
