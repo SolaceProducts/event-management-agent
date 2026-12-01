@@ -44,8 +44,7 @@ import static org.springframework.test.annotation.DirtiesContext.ClassMode.BEFOR
 @TestPropertySource(properties = {
         "eventPortal.gateway.messaging.standalone=false",
         "eventPortal.managed=true",
-        "eventPortal.incomingRequestQueueName=ep_core_ema_requests_123456_123123",
-        "event-portal.gateway.messaging.rto-session=false"
+        "eventPortal.incomingRequestQueueName=ep_core_ema_requests_123456_123123"
 })
 @DirtiesContext(classMode = BEFORE_EACH_TEST_METHOD)
 //CPD-OFF

@@ -15,7 +15,5 @@ import java.util.List;
 public class GatewayMessagingProperties {
     private boolean standalone;
 
-    private boolean rtoSession;
-
     private List<MessagingServiceConnectionProperties> connections;
 }

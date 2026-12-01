@@ -1,7 +1,6 @@
 package com.solace.maas.ep.event.management.agent.testConfigs;
 
 import com.solace.maas.ep.event.management.agent.plugin.publisher.SolacePublisher;
-import com.solace.maas.ep.event.management.agent.plugin.publisher.SolaceWebPublisher;
 import com.solace.maas.ep.event.management.agent.publisher.ScanDataPublisher;
 import com.solace.maas.ep.event.management.agent.publisher.ScanLogsPublisher;
 import com.solace.maas.ep.event.management.agent.publisher.ScanStatusPublisher;
@@ -24,12 +23,6 @@ public class PublisherTestConfig {
     @Primary
     public SolacePublisher solacePublisher() {
         return mock(SolacePublisher.class);
-    }
-
-    @Bean
-    @Primary
-    public SolaceWebPublisher solaceWebPublisher() {
-        return mock(SolaceWebPublisher.class);
     }
 
     @Bean

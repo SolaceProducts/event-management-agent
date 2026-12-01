@@ -21,8 +21,6 @@ public class MessagingServiceConnectionProperties implements Serializable {
 
     private String msgVpn;
 
-    private String trustStoreDir;
-
     private String bootstrapServer;
 
     private List<MessagingServiceUsersProperties> users;

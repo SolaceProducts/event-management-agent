@@ -7,7 +7,6 @@ import com.solace.maas.ep.event.management.agent.command.SempPatchCommandManager
 import com.solace.maas.ep.event.management.agent.command.mapper.CommandMapper;
 import com.solace.maas.ep.event.management.agent.config.SolaceConfiguration;
 import com.solace.maas.ep.event.management.agent.config.eventPortal.EventPortalProperties;
-import com.solace.maas.ep.event.management.agent.messagingServices.RtoMessagingService;
 import com.solace.maas.ep.event.management.agent.plugin.config.VMRProperties;
 import com.solace.maas.ep.event.management.agent.plugin.config.eventPortal.EventPortalPluginProperties;
 import com.solace.maas.ep.event.management.agent.plugin.manager.client.kafkaClient.KafkaClientConfig;
@@ -15,7 +14,6 @@ import com.solace.maas.ep.event.management.agent.plugin.manager.client.kafkaClie
 import com.solace.maas.ep.event.management.agent.plugin.manager.client.kafkaClient.KafkaClientConnectionConfig;
 import com.solace.maas.ep.event.management.agent.plugin.manager.client.kafkaClient.KafkaClientReconnection;
 import com.solace.maas.ep.event.management.agent.plugin.manager.client.kafkaClient.KafkaClientReconnectionConfig;
-import com.solace.maas.ep.event.management.agent.plugin.messagingService.RtoMessageBuilder;
 import com.solace.maas.ep.event.management.agent.plugin.service.MessagingServiceDelegateService;
 import com.solace.maas.ep.event.management.agent.plugin.terraform.manager.TerraformLogProcessingService;
 import com.solace.maas.ep.event.management.agent.plugin.terraform.manager.TerraformManager;
@@ -125,18 +123,6 @@ public class TestConfig {
     @Primary
     public OutboundMessageBuilder outboundMessageBuilder() {
         return mock(OutboundMessageBuilder.class);
-    }
-
-    @Bean
-    @Primary
-    public RtoMessagingService rtoMessagingService() {
-        return mock(RtoMessagingService.class);
-    }
-
-    @Bean
-    @Primary
-    public RtoMessageBuilder webMessagingService() {
-        return mock(RtoMessageBuilder.class);
     }
 
     @Bean

@@ -7,7 +7,6 @@ import com.solace.maas.ep.event.management.agent.plugin.messagingService.Messagi
 import com.solace.maas.ep.event.management.agent.plugin.common.util.EnvironmentUtil;
 import com.solace.messaging.config.SolaceConstants;
 import com.solace.messaging.config.SolaceProperties;
-import com.solacesystems.solclientj.core.handle.SessionHandle;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.codec.digest.DigestUtils;
@@ -22,8 +21,6 @@ import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Properties;
 
@@ -70,11 +67,6 @@ public class VMRProperties {
     private String clientName;
 
     /**
-     * The absolute path to the TrustStore PEM certificate.
-     */
-    private String trustStoreDir;
-
-    /**
      * Indicates if the agents is connecting back to EP or running in standalone mode
      */
 
@@ -98,9 +90,6 @@ public class VMRProperties {
             url = vmrConnectionProperties.getUrl();
             msgVpn = vmrConnectionProperties.getMsgVpn();
 
-            if (eventPortalPluginProperties.getGateway().getMessaging().isRtoSession()) {
-                trustStoreDir = vmrConnectionProperties.getTrustStoreDir();
-            }
             username = messagingServiceUsersProperties.getUsername();
             password = messagingServiceUsersProperties.getPassword();
             String computedClientName = determineClientName();
@@ -187,29 +176,6 @@ public class VMRProperties {
 
         log.info("Custom CA certificates present. Explicitly configuring EVMR connection to use default truststore: {}", defaultTrustStorePath);
         properties.setProperty(SolaceProperties.TransportLayerSecurityProperties.TRUST_STORE_PATH, defaultTrustStorePath.toString());
-    }
-
-    public List<String> getRTOSessionProperties() {
-        parseVmrProperties();
-
-        List<String> sessionProperties = new ArrayList<>();
-
-        sessionProperties.add(SessionHandle.PROPERTIES.HOST);
-        sessionProperties.add(url);
-
-        sessionProperties.add(SessionHandle.PROPERTIES.USERNAME);
-        sessionProperties.add(username);
-
-        sessionProperties.add(SessionHandle.PROPERTIES.VPN_NAME);
-        sessionProperties.add(msgVpn);
-
-        sessionProperties.add(SessionHandle.PROPERTIES.PASSWORD);
-        sessionProperties.add(password);
-
-        sessionProperties.add(SessionHandle.PROPERTIES.SSL_TRUST_STORE_DIR);
-        sessionProperties.add(trustStoreDir);
-
-        return sessionProperties;
     }
 
     private String determineClientName() {

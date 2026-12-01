@@ -30,12 +30,6 @@
         <dockerfile-maven.version>1.4.13</dockerfile-maven.version>
         <swagger-codegen-maven-plugin.version>2.4.43</swagger-codegen-maven-plugin.version>
     </properties>
-    <repositories>
-        <repository>
-            <id>localrepository</id>
-            <url>file:///solclientj/lib/</url>
-        </repository>
-    </repositories>
     <dependencyManagement>
         <dependencies>
             <!-- Let the SB4 BOM govern Jackson: a prior explicit jackson-bom pinned jackson-annotations
@@ -326,12 +320,6 @@
             <scope>test</scope>
         </dependency>
 
-        <dependency>
-            <groupId>com.solacesystems</groupId>
-            <artifactId>solclientj</artifactId>
-            <version>10.0.0</version>
-            <type>pom</type>
-        </dependency>
         <dependency>
             <groupId>io.swagger.core.v3</groupId>
             <artifactId>swagger-annotations</artifactId>
