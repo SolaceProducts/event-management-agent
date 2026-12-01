@@ -56,6 +56,14 @@
         <dependency>
             <groupId>io.projectreactor.netty</groupId>
             <artifactId>reactor-netty-http</artifactId>
+            <exclusions>
+                <!-- Native QUIC library (quiche with BoringSSL), only for HTTP/3, which EMA doesn't use. Without it,
+                     Netty reports QUIC as unavailable and reactor-netty skips HTTP/3. -->
+                <exclusion>
+                    <groupId>io.netty</groupId>
+                    <artifactId>netty-codec-native-quic</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
         <dependency>
             <groupId>io.projectreactor.netty</groupId>

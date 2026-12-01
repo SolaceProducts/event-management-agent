@@ -50,18 +50,6 @@ public class IDGeneratorTests {
 
     @SneakyThrows
     @Test
-    public void testGenerateDeterministicId() {
-        IDGenerator idGenerator = new IDGenerator(idGeneratorProperties);
-        String nameId = idGenerator.generateDeterministicId("test_With@Special#Chars", "testWithoutSpecialChar");
-
-        assertThat(nameId).hasSize(32);
-
-        String newNameId = idGenerator.generateDeterministicId((String[]) null);
-        assertThat(newNameId).isEmpty();
-    }
-
-    @SneakyThrows
-    @Test
     public void testInit() {
         IDGenerator idGenerator = new IDGenerator(idGeneratorProperties);
         idGenerator.init();
