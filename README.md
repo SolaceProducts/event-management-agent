@@ -485,7 +485,7 @@ data:
         name: TOFILL
         messaging:
           standalone: false
-              enableHeartbeats: true
+          enableHeartbeats: true
           testHeartbeats: true
           connections:
             - name: eventPortalGateway
