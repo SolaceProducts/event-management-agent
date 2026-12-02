@@ -82,7 +82,7 @@ jobs:
           # the FIPS checks' own lines from the build log, without BuildKit's "#<step> <seconds> " prefix, plus the
           # names of failed checker tests (their other "test| " lines are sample output)
           checks=$(sed -E 's/^#[0-9]+ [0-9.]+ //' "$RUNNER_TEMP/fips-build.log" 2>/dev/null |
-            grep -E '^(== |GO-[0-9]+-[0-9]+ |    (allowed|FAIL)|NOTE: |FAIL: |test\| (FAIL|ERROR): test_)' || true)
+            grep -E '^(== |GO-[0-9]+-[0-9]+ |    (allowed|FAIL)|NOTE: |FAIL: |test\| ((FAIL|ERROR): |FAILED ))' || true)
           case "$BUILD_OUTCOME" in
             success) status="FIPS checks passed" ;;
             failure)

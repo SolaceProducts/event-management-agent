@@ -133,7 +133,7 @@ RUN set -e; \
     [ "$failed" = 0 ] || { echo "FAIL: govulncheck check, see above" >&2; exit 1; }
 
 # The allowlist reasons hold for one OpenTofu version: fail until both lists are rechecked for TOFU_VERSION. Last, so
-# on a bump the build first shows the new tag's crypto packages and vulnerabilities, then fails here.
+# a bump that passes the checks above still fails here; a bump that fails one of them stops there first.
 RUN python3 /src/fips/check-allowlist.py opentofu-version "${TOFU_VERSION}" \
       /src/fips/govulncheck-allowlist.txt /src/fips/opentofu-crypto-allowlist.txt
 
