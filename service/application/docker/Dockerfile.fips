@@ -89,6 +89,9 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
 # The allowlists and their checker (fips/check-allowlist.py). Copied late, so editing a list reruns only the checks.
 COPY fips/ /src/fips/
 
+# The checker's own tests, so a broken checker can't let the checks below pass
+RUN python3 -m unittest discover -s /src/fips -p 'test_*.py'
+
 # Crypto outside the Go standard library in OpenTofu, by path (the same rule as the provider's FIPS build check, so
 # crypto in a package without "crypto" in its path isn't caught). It doesn't go through the Go FIPS module, so each
 # package must be on fips/opentofu-crypto-allowlist.txt with a reason.

@@ -13,6 +13,8 @@ crypto-deps <allowlist> <file with one package path per line>
 
 Allowlist lines: the key (govulncheck: binary label and advisory ID; crypto-deps: package path),
 then a one-line reason. Blank lines and lines starting with # are ignored.
+
+Tests: test_check_allowlist.py, run by Dockerfile.fips before the checks.
 """
 import json
 import sys
