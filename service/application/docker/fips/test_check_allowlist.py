@@ -30,17 +30,21 @@ def finding(osv, module, version, fixed, package=None, function=None):
     return {"finding": result}
 
 
-def scan(*findings, affected=None, modules=None):
-    """A govulncheck JSON stream: config, the binary's module list, one osv message per advisory, then the findings.
-    affected maps an advisory ID to the modules it lists; by default it lists the modules of its findings. modules maps
-    module path to version; by default the binary has the third-party modules of the findings."""
+def scan(*findings, affected=None, modules=None, sbom=True):
+    """A govulncheck JSON stream: config, the binary's module list (unless sbom is False), one osv message per
+    advisory, then the findings. affected maps an advisory ID to the modules it lists; by default it lists the modules
+    of its findings. modules maps module path to version; by default the binary has the third-party modules of the
+    findings. As in real output, the module list starts with the main module and ends with stdlib."""
     frames = [f["finding"]["trace"][0] for f in findings]
     if modules is None:
         modules = {fr["module"]: fr["version"] for fr in frames if fr.get("module") not in (None, "stdlib", "toolchain")}
+    modules = {"github.com/opentofu/opentofu": "v1.13.10", **modules, "stdlib": "go1.27.4"}
     messages = [{"config": {"protocol_version": "v1.0.0", "scanner_name": "govulncheck", "scan_mode": "binary",
-                            "db_last_modified": "2026-11-24T15:56:00Z"}},
-                {"SBOM": {"go_version": "go1.27.4", "modules": [{"path": m, "version": v} for m, v in modules.items()],
-                          "roots": ["github.com/opentofu/opentofu"]}}]
+                            "db_last_modified": "2026-11-24T15:56:00Z"}}]
+    if sbom:
+        messages.append({"SBOM": {"go_version": "go1.27.4",
+                                  "modules": [{"path": m, "version": v} for m, v in modules.items()],
+                                  "roots": ["github.com/opentofu/opentofu"]}})
     for osv in sorted({f["finding"]["osv"] for f in findings}):
         listed = (affected or {}).get(osv) or sorted({f["finding"]["trace"][0].get("module") for f in findings
                                                       if f["finding"]["osv"] == osv} - {None})
@@ -252,6 +256,13 @@ class CheckAllowlistTest(unittest.TestCase):
                           [OTEL + "/trace"], OTEL_MODULES, OTEL + "/trace"),
             "unrelated module": (finding("GO-2026-9001", "example.com/bar", "v1.0.0", None, OTEL + "/trace"),
                                  [OTEL + "/trace"], {**OTEL_MODULES, "example.com/bar": "v1.0.0"}, OTEL + "/trace"),
+            # tofu replaces hashicorp/hcl/v2 with opentofu/hcl/v2: govulncheck files the finding and lists the module
+            # under the replacement, but the package keeps the original path, which looks like it's in hashicorp/hcl
+            "replaced module": (finding("GO-2026-9001", "github.com/opentofu/hcl/v2", "v2.20.2", None,
+                                        "github.com/hashicorp/hcl/v2/hclsyntax"),
+                                ["github.com/hashicorp/hcl", "github.com/opentofu/hcl/v2"],
+                                {"github.com/hashicorp/hcl": "v1.0.1-vault-7", "github.com/opentofu/hcl/v2": "v2.20.2"},
+                                "github.com/hashicorp/hcl"),
         }
         for name, (stray, listed, modules, entry) in cases.items():
             with self.subTest(name):
@@ -262,6 +273,18 @@ class CheckAllowlistTest(unittest.TestCase):
                 self.assertIn("FAIL (not on the allowlist)", out)
                 self.assertNotIn("NOTE: govulncheck filed", out)
                 self.assertIn(f"NOTE: allowlist entry tofu GO-2026-9001 {entry} no longer matches", out)
+
+    def test_vuln_finding_is_not_moved_without_the_binary_module_list(self):
+        # without govulncheck's SBOM message nothing shows which module holds a package, so a misfiled finding stays
+        # under the module govulncheck gave and fails
+        misfiled = finding("GO-2026-6974", OTEL, "v1.45.0", None, OTEL + "/trace", "Start")
+        allowlist = VULN_ALLOWLIST + f"tofu GO-2026-6974 {OTEL}/trace tracing is off\n"
+        rc, out = self.vuln(allowlist, scan(*X_NET_HTML, misfiled, affected=OTEL_6974, sbom=False))
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"GO-2026-6974  {OTEL}@v1.45.0  fixed in none  summary of GO-2026-6974\n"
+                      "    FAIL (not on the allowlist)", out)
+        self.assertNotIn("NOTE: govulncheck filed", out)
+        self.assertIn(f"NOTE: allowlist entry tofu GO-2026-6974 {OTEL}/trace no longer matches", out)
 
     def test_vuln_standard_library_finding_is_never_moved(self):
         # standard-library findings always fail, even when the advisory doesn't list stdlib and the package path looks

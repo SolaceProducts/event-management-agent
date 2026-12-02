@@ -113,7 +113,7 @@ def check_scan(label, allowlist, json_path):
         sys.exit(f"FAIL: {json_path} is not govulncheck JSON output")
     db_date = configs[0].get("db_last_modified", "unknown")[:10]
     binary_modules = {m["path"]: m.get("version", "?") for msg in messages if "SBOM" in msg
-                      for m in msg["SBOM"].get("modules", [])}
+                      for m in msg["SBOM"].get("modules", []) if m.get("path")}
     summaries, listed = {}, {}
     for m in messages:
         if "osv" in m:
