@@ -1,0 +1,69 @@
+# Go packages outside the standard library with "crypto" in their path that OpenTofu compiles in. Checked by
+# check-allowlist.py against go list -deps ./cmd/tofu (the same rule as the provider's FIPS build check).
+# This code doesn't go through the Go FIPS module, and GODEBUG=fips140=only doesn't block it, so each reason
+# names what in EMA's use of tofu keeps it from running. A new package, or one that is gone, fails the build.
+# Format: <package path> <one-line reason>.
+#
+# How EMA runs tofu: plan, apply, import and destroy only, never init; the provider comes from .terraformrc
+# dev_overrides; the generated config has one solacebroker provider, local state, no backend, module, encryption,
+# provisioner or connection block, and calls no functions. EMA sets no TF_ENCRYPTION variable, but tofu inherits the
+# pod's environment, so a customer who sets TF_ENCRYPTION in the pod turns state encryption on (pbkdf2, KMS key
+# providers) without any change in EMA.
+
+# Provider install: checks the OpenPGP signature of a downloaded provider. EMA uses dev_overrides and never runs init.
+github.com/ProtonMail/go-crypto/bitcurves Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/brainpool Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/eax Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/internal/byteutil Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/ocb Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/openpgp Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/openpgp/aes/keywrap Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/openpgp/armor Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/openpgp/ecdh Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/openpgp/ecdsa Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/openpgp/ed25519 Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/openpgp/ed448 Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/openpgp/eddsa Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/openpgp/elgamal Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/openpgp/errors Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/openpgp/internal/algorithm Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/openpgp/internal/ecc Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/openpgp/internal/encoding Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/openpgp/packet Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/openpgp/s2k Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/openpgp/x25519 Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/openpgp/x448 Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+golang.org/x/crypto/argon2 Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+golang.org/x/crypto/blake2b Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+golang.org/x/crypto/cast5 Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+golang.org/x/crypto/sha3 Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+
+# SSH: provisioner connections, and the rsadecrypt function (parses the key with x/crypto/ssh).
+golang.org/x/crypto/curve25519 SSH provisioner connections and rsadecrypt(); EMA's config has no provisioner and calls no functions
+golang.org/x/crypto/ssh SSH provisioner connections and rsadecrypt(); EMA's config has no provisioner and calls no functions
+golang.org/x/crypto/ssh/agent SSH provisioner connections; EMA's config has no provisioner or connection block
+golang.org/x/crypto/ssh/internal/bcrypt_pbkdf SSH provisioner connections and rsadecrypt(); EMA's config has no provisioner and calls no functions
+golang.org/x/crypto/ssh/knownhosts SSH provisioner connections; EMA's config has no provisioner or connection block
+golang.org/x/crypto/blowfish SSH keys (bcrypt_pbkdf) and bcrypt(); EMA's config has no provisioner and calls no functions
+
+# Password hashing: the bcrypt() function, and template functions of the CLI's help text (sprig, via mitchellh/cli).
+golang.org/x/crypto/bcrypt The bcrypt() function and CLI help templates; EMA's config calls no functions, EMA runs no help
+golang.org/x/crypto/scrypt CLI help templates (sprig derivePassword); EMA runs no help command
+
+# State encryption: the pbkdf2 key provider. EMA's config has no encryption block and EMA sets no TF_ENCRYPTION.
+golang.org/x/crypto/pbkdf2 State encryption key provider; EMA's config has no encryption block, EMA sets no TF_ENCRYPTION
+
+# Remote state backends and their key management (EMA keeps state locally: no backend block).
+github.com/aws/aws-sdk-go-v2/internal/v4a/internal/crypto S3 backend and AWS KMS (SigV4A signing); EMA's config has no backend or encryption block
+golang.org/x/crypto/pkcs12 Azure backend client-certificate login; EMA's config has no backend block
+golang.org/x/crypto/pkcs12/internal/rc2 Azure backend client-certificate login; EMA's config has no backend block
+github.com/spiffe/go-spiffe/v2/internal/cryptoutil GCS backend (Google gRPC xDS); EMA's config has no backend block
+golang.org/x/crypto/chacha20poly1305 GCS backend and GCP KMS (Google S2A); EMA's config has no backend or encryption block
+golang.org/x/crypto/hkdf GCS backend and GCP KMS (Google S2A); EMA's config has no backend or encryption block
+
+# Shared helpers of the packages above; each user is listed.
+golang.org/x/crypto/chacha20 Used by SSH and Google S2A only (see above); EMA's config has no provisioner, backend or encryption block
+golang.org/x/crypto/internal/poly1305 Used by SSH and Google S2A only (see above); EMA's config has no provisioner, backend or encryption block
+golang.org/x/crypto/internal/alias Helper of chacha20 and poly1305 (see above); no crypto of its own
+golang.org/x/crypto/cryptobyte ASN.1 parsing for Google S2A and ProtonMail's curves (see above); no crypto of its own
+golang.org/x/crypto/cryptobyte/asn1 ASN.1 constants for cryptobyte (see above); no crypto of its own
