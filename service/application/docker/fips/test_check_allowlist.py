@@ -129,6 +129,19 @@ class CheckAllowlistTest(unittest.TestCase):
                 self.assertEqual(rc, 1, out)
                 self.assertIn("FAIL (Go standard library)", out)
 
+    def test_vuln_standard_library_finding_fails_when_advisory_also_listed_for_third_party(self):
+        # GO-2026-6603 covers golang.org/x/net and net/http; the listed x/net row must not hide the stdlib row
+        x_net = finding("GO-2026-6603", "golang.org/x/net", "v0.57.0", "v0.60.0", "golang.org/x/net/http2")
+        stdlib = finding("GO-2026-6603", "stdlib", "v1.27.1", "v1.27.2", "net/http")
+        allowlist = VULN_ALLOWLIST + "tofu GO-2026-6603 listed for golang.org/x/net\n"
+        for order in ([x_net, stdlib], [stdlib, x_net]):
+            with self.subTest(first=order[0]["finding"]["trace"][0]["module"]):
+                rc, out = self.vuln(allowlist, scan(*X_NET_HTML, *order))
+                self.assertEqual(rc, 1, out)
+                self.assertIn("2 advisories", out)
+                self.assertIn("allowed: listed for golang.org/x/net", out)
+                self.assertIn("FAIL (Go standard library)", out)
+
     def test_vuln_stale_entry_is_a_note_only(self):
         rc, out = self.vuln(VULN_ALLOWLIST + "tofu GO-2099-0001 an advisory that no longer shows up\n", scan(*X_NET_HTML))
         self.assertEqual(rc, 0, out)

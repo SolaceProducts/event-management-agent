@@ -55,17 +55,21 @@ def check_govulncheck(allowlist_path, label, json_path):
     if not any("config" in m for m in messages):
         sys.exit(f"FAIL: {json_path} is not govulncheck JSON output")
     summaries = {m["osv"]["id"]: m["osv"].get("summary", "") for m in messages if "osv" in m}
-    # binary mode reports the same advisory at module, package and symbol level; keep one row per advisory
+    # binary mode reports the same advisory at module, package and symbol level; keep one row per advisory and module.
+    # One advisory can cover both a third-party module and the standard library (GO-2026-6603: golang.org/x/net and
+    # net/http), and an allowlisted third-party row must not hide the standard-library one
     findings = {}
     for m in messages:
         if "finding" in m:
             finding = m["finding"]
-            findings.setdefault(finding["osv"], (finding["trace"][0], finding.get("fixed_version", "none")))
+            frame = finding["trace"][0]
+            key = (finding["osv"], frame.get("module", "?"))
+            findings.setdefault(key, (frame, finding.get("fixed_version", "none")))
+    advisories = {osv for osv, _ in findings}
 
     failed = False
-    print(f"== {label}: {len(findings)} advisories")
-    for osv, (frame, fixed) in sorted(findings.items()):
-        module = frame.get("module", "?")
+    print(f"== {label}: {len(advisories)} advisories")
+    for (osv, module), (frame, fixed) in sorted(findings.items()):
         if module in ("stdlib", "toolchain"):
             status, failed = "FAIL (Go standard library)", True
         elif osv in allowlist:
@@ -74,7 +78,7 @@ def check_govulncheck(allowlist_path, label, json_path):
             status, failed = "FAIL (not on the allowlist)", True
         print(f"{osv}  {module}@{frame.get('version', '?')}  fixed in {fixed}  {summaries.get(osv, '')}")
         print(f"    {status}")
-    for osv in sorted(set(allowlist) - set(findings)):
+    for osv in sorted(set(allowlist) - advisories):
         print(f"NOTE: allowlist entry {label} {osv} no longer matches a finding; remove it")
     return failed
 
