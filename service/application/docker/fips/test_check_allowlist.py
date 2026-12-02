@@ -27,7 +27,8 @@ def finding(osv, module, version, fixed, package=None, function=None):
 
 def scan(*findings):
     """A govulncheck JSON stream: config first, one osv message per advisory, then the findings."""
-    messages = [{"config": {"protocol_version": "v1.0.0", "scanner_name": "govulncheck", "scan_mode": "binary"}}]
+    messages = [{"config": {"protocol_version": "v1.0.0", "scanner_name": "govulncheck", "scan_mode": "binary",
+                            "db_last_modified": "2026-11-24T15:56:00Z"}}]
     for osv in sorted({f["finding"]["osv"] for f in findings}):
         messages.append({"osv": {"id": osv, "summary": "summary of " + osv}})
     messages.extend(findings)
@@ -75,7 +76,12 @@ class CheckAllowlistTest(unittest.TestCase):
         return self.run_checker("crypto-deps", self.write("allowlist", allowlist), self.write("deps", deps))
 
     def vuln(self, allowlist, json_text, label="tofu"):
-        return self.run_checker("govulncheck", self.write("allowlist", allowlist), label, self.write("scan.json", json_text))
+        return self.vulns(allowlist, {label: json_text})
+
+    def vulns(self, allowlist, scans):
+        """One checker call for several binaries, as Dockerfile.fips does: scans maps binary label to JSON text."""
+        args = [f"{label}={self.write(label + '.json', text)}" for label, text in scans.items()]
+        return self.run_checker("govulncheck", self.write("allowlist", allowlist), *args)
 
     # crypto-deps
 
@@ -98,6 +104,11 @@ class CheckAllowlistTest(unittest.TestCase):
         rc, out = self.crypto(CRYPTO_ALLOWLIST, "")
         self.assertEqual(rc, 1, out)
 
+    def test_crypto_duplicate_entry_fails(self):
+        rc, out = self.crypto(CRYPTO_ALLOWLIST + "golang.org/x/crypto/ssh listed twice\n", CRYPTO_DEPS)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("duplicate of line 3", out)
+
     def test_crypto_entry_without_reason_fails(self):
         rc, out = self.crypto(CRYPTO_ALLOWLIST + "golang.org/x/crypto/nacl/box\n", CRYPTO_DEPS + "golang.org/x/crypto/nacl/box\n")
         self.assertEqual(rc, 1, out)
@@ -109,6 +120,7 @@ class CheckAllowlistTest(unittest.TestCase):
         rc, out = self.vuln(VULN_ALLOWLIST, scan(*X_NET_HTML))
         self.assertEqual(rc, 0, out)
         self.assertIn("1 advisories", out)  # module, package and symbol level count once
+        self.assertIn("(vulnerability database 2026-11-24)", out)
         self.assertIn("allowed: Not called", out)
 
     def test_vuln_unlisted_finding_fails(self):
@@ -118,8 +130,28 @@ class CheckAllowlistTest(unittest.TestCase):
         self.assertIn("FAIL (not on the allowlist)", out)
 
     def test_vuln_listed_for_other_binary_fails(self):
-        rc, out = self.vuln(VULN_ALLOWLIST, scan(*X_NET_HTML), label="terraform-provider-solacebroker")
+        rc, out = self.vulns(VULN_ALLOWLIST, {"tofu": scan(), "terraform-provider-solacebroker": scan(*X_NET_HTML)})
         self.assertEqual(rc, 1, out)
+        self.assertIn("FAIL (not on the allowlist)", out)
+        self.assertIn("NOTE: allowlist entry tofu GO-2026-6860 no longer matches", out)
+
+    def test_vuln_two_binaries_pass(self):
+        rc, out = self.vulns(VULN_ALLOWLIST, {"tofu": scan(*X_NET_HTML), "terraform-provider-solacebroker": scan()})
+        self.assertEqual(rc, 0, out)
+        self.assertIn("== tofu: 1 advisories", out)
+        self.assertIn("== terraform-provider-solacebroker: 0 advisories", out)
+
+    def test_vuln_label_matching_no_binary_fails(self):
+        # a typo in the label must not leave the entry unchecked
+        allowlist = VULN_ALLOWLIST + "opentofu GO-2026-6865 label typo\n"
+        rc, out = self.vulns(allowlist, {"tofu": scan(*X_NET_HTML), "terraform-provider-solacebroker": scan()})
+        self.assertEqual(rc, 1, out)
+        self.assertIn("opentofu matches no binary (tofu, terraform-provider-solacebroker)", out)
+
+    def test_vuln_duplicate_entry_fails(self):
+        rc, out = self.vuln(VULN_ALLOWLIST + "tofu GO-2026-6860 listed twice\n", scan(*X_NET_HTML))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("duplicate of line 3", out)
 
     def test_vuln_standard_library_finding_fails_even_if_listed(self):
         for module in ("stdlib", "toolchain"):
@@ -169,8 +201,13 @@ class CheckAllowlistTest(unittest.TestCase):
     # usage
 
     def test_wrong_arguments_fail(self):
-        rc, out = self.run_checker("crypto-deps")
-        self.assertNotEqual(rc, 0, out)
+        allowlist = self.write("allowlist", VULN_ALLOWLIST)
+        for args in (["crypto-deps"], ["govulncheck", allowlist], ["govulncheck", allowlist, "tofu"],
+                     ["govulncheck", allowlist, "=scan.json"], ["govulncheck", allowlist, "tofu="]):
+            with self.subTest(args=args[2:]):
+                rc, out = self.run_checker(*args)
+                self.assertNotEqual(rc, 0, out)
+                self.assertIn("govulncheck <allowlist> <binary label>=", out)  # the usage text
 
 
 if __name__ == "__main__":

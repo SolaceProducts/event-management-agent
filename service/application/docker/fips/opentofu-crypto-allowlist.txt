@@ -1,5 +1,7 @@
-# Go packages outside the standard library with "crypto" in their path that OpenTofu compiles in. Checked by
-# check-allowlist.py against go list -deps ./cmd/tofu (the same rule as the provider's FIPS build check).
+# Go packages outside the standard library that OpenTofu compiles in and that look like crypto by path: "crypto"
+# anywhere in the path (the same rule as the provider's FIPS build check), plus three crypto modules without "crypto"
+# in their path (cloudflare/circl, s2a-go's record layer, go-jose's cipher). Checked by check-allowlist.py against
+# go list -deps ./cmd/tofu; the path filter is in Dockerfile.fips. Crypto in any other module isn't caught.
 # This code doesn't go through the Go FIPS module, and GODEBUG=fips140=only doesn't block it, so each reason
 # names what in EMA's use of tofu keeps it from running. A new package, or one that is gone, fails the build.
 # Format: <package path> <one-line reason>.
@@ -37,6 +39,19 @@ golang.org/x/crypto/argon2 Provider install (OpenPGP signature check); EMA uses 
 golang.org/x/crypto/blake2b Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
 golang.org/x/crypto/cast5 Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
 golang.org/x/crypto/sha3 Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+# Cloudflare's curves for ProtonMail's openpgp; no "crypto" in the path, matched by name in Dockerfile.fips.
+github.com/cloudflare/circl/dh/x25519 Provider install (OpenPGP X25519/X448/Ed25519/Ed448 for ProtonMail's openpgp); EMA uses dev_overrides, never init
+github.com/cloudflare/circl/dh/x448 Provider install (OpenPGP X25519/X448/Ed25519/Ed448 for ProtonMail's openpgp); EMA uses dev_overrides, never init
+github.com/cloudflare/circl/ecc/goldilocks Provider install (OpenPGP X25519/X448/Ed25519/Ed448 for ProtonMail's openpgp); EMA uses dev_overrides, never init
+github.com/cloudflare/circl/internal/conv Provider install (OpenPGP X25519/X448/Ed25519/Ed448 for ProtonMail's openpgp); EMA uses dev_overrides, never init
+github.com/cloudflare/circl/internal/sha3 Provider install (OpenPGP X25519/X448/Ed25519/Ed448 for ProtonMail's openpgp); EMA uses dev_overrides, never init
+github.com/cloudflare/circl/math Provider install (OpenPGP X25519/X448/Ed25519/Ed448 for ProtonMail's openpgp); EMA uses dev_overrides, never init
+github.com/cloudflare/circl/math/fp25519 Provider install (OpenPGP X25519/X448/Ed25519/Ed448 for ProtonMail's openpgp); EMA uses dev_overrides, never init
+github.com/cloudflare/circl/math/fp448 Provider install (OpenPGP X25519/X448/Ed25519/Ed448 for ProtonMail's openpgp); EMA uses dev_overrides, never init
+github.com/cloudflare/circl/math/mlsbset Provider install (OpenPGP X25519/X448/Ed25519/Ed448 for ProtonMail's openpgp); EMA uses dev_overrides, never init
+github.com/cloudflare/circl/sign Provider install (OpenPGP X25519/X448/Ed25519/Ed448 for ProtonMail's openpgp); EMA uses dev_overrides, never init
+github.com/cloudflare/circl/sign/ed25519 Provider install (OpenPGP X25519/X448/Ed25519/Ed448 for ProtonMail's openpgp); EMA uses dev_overrides, never init
+github.com/cloudflare/circl/sign/ed448 Provider install (OpenPGP X25519/X448/Ed25519/Ed448 for ProtonMail's openpgp); EMA uses dev_overrides, never init
 
 # SSH: provisioner connections, and the rsadecrypt function (parses the key with x/crypto/ssh).
 golang.org/x/crypto/curve25519 SSH provisioner connections and rsadecrypt(); EMA's config has no provisioner and calls no functions
@@ -60,6 +75,11 @@ golang.org/x/crypto/pkcs12/internal/rc2 Azure backend client-certificate login; 
 github.com/spiffe/go-spiffe/v2/internal/cryptoutil GCS backend (Google gRPC xDS); EMA's config has no backend block
 golang.org/x/crypto/chacha20poly1305 GCS backend and GCP KMS (Google S2A); EMA's config has no backend or encryption block
 golang.org/x/crypto/hkdf GCS backend and GCP KMS (Google S2A); EMA's config has no backend or encryption block
+# Google S2A's record layer and JOSE key wrapping; no "crypto" in the path, matched by name in Dockerfile.fips.
+github.com/google/s2a-go/internal/record Google Cloud client connections (Google S2A) for the GCS backend, GCP KMS and GCS downloads; EMA's config has no backend or encryption block, EMA never runs init
+github.com/google/s2a-go/internal/record/internal/aeadcrypter Google Cloud client connections (Google S2A) for the GCS backend, GCP KMS and GCS downloads; EMA's config has no backend or encryption block, EMA never runs init
+github.com/google/s2a-go/internal/record/internal/halfconn Google Cloud client connections (Google S2A) for the GCS backend, GCP KMS and GCS downloads; EMA's config has no backend or encryption block, EMA never runs init
+github.com/go-jose/go-jose/v4/cipher JOSE key wrapping for the OpenBao key provider (state encryption) and GCS auth (SPIFFE bundles); EMA's config has no backend or encryption block, EMA sets no TF_ENCRYPTION
 
 # Shared helpers of the packages above; each user is listed.
 golang.org/x/crypto/chacha20 Used by SSH and Google S2A only (see above); EMA's config has no provisioner, backend or encryption block
