@@ -8,10 +8,11 @@ govulncheck <allowlist> <binary label>=<govulncheck -format json output> [<binar
     Third-party findings fail unless the allowlist has the binary label, the advisory ID and the module: one
     advisory can cover several modules, and each one needs its own entry. An entry whose module isn't a third-party
     module path (no dot in its first part, like stdlib, toolchain or a line without the module) fails.
-    govulncheck sometimes files a package under a module the advisory doesn't list (GO-2026-6974: packages of
-    go.opentelemetry.io/otel/trace under go.opentelemetry.io/otel, in some runs and not others). Such a finding is
-    checked under the listed module that holds its package, with a note; if no listed module holds it, it is checked
-    under the module govulncheck gave.
+    In binary mode, govulncheck v1.10.0 sometimes files a package's findings under a parent module instead of the
+    module that holds the package (golang/go#83376; GO-2026-6974: go.opentelemetry.io/otel/trace packages under
+    go.opentelemetry.io/otel, in some runs and not others). When the binary's module list (govulncheck's SBOM
+    message) shows the package's module inside the given module, and the advisory lists that module, the finding is
+    checked under it, with a note. Any other finding is checked under the module govulncheck gave.
     Allowlist entries that no longer match only print a note: the vulnerability database changes
     without a PR, and that alone should not turn the build red.
 
@@ -111,9 +112,14 @@ def check_scan(label, allowlist, json_path):
     if not configs:
         sys.exit(f"FAIL: {json_path} is not govulncheck JSON output")
     db_date = configs[0].get("db_last_modified", "unknown")[:10]
-    summaries = {m["osv"]["id"]: m["osv"].get("summary", "") for m in messages if "osv" in m}
-    listed = {m["osv"]["id"]: {a["package"]["name"] for a in m["osv"].get("affected", []) if "package" in a}
-              for m in messages if "osv" in m}
+    binary_modules = {m["path"]: m.get("version", "?") for msg in messages if "SBOM" in msg
+                      for m in msg["SBOM"].get("modules", [])}
+    summaries, listed = {}, {}
+    for m in messages:
+        if "osv" in m:
+            osv = m["osv"]
+            summaries[osv["id"]] = osv.get("summary", "")
+            listed[osv["id"]] = {a.get("package", {}).get("name") for a in osv.get("affected", [])}
     # binary mode reports the same advisory at module, package and symbol level; keep one row per advisory and module.
     # One advisory can cover both a third-party module and the standard library (GO-2026-6603: golang.org/x/net and
     # net/http), and an allowlisted third-party row must not hide the standard-library one
@@ -125,44 +131,44 @@ def check_scan(label, allowlist, json_path):
             osv = finding["osv"]
             frame = finding["trace"][0]
             module = frame.get("module", "?")
-            fixed = finding.get("fixed_version") or "none"
-            # a moved finding's version and fixed version are those of the module govulncheck gave, so they show as ?
-            # unless a finding filed under the right module gives them
-            listed_module = moved_to(module, frame.get("package", ""), listed.get(osv, set()))
-            if listed_module:
-                moved.add((osv, module, listed_module))
-                findings.setdefault((osv, listed_module), ({"version": "?"}, "?"))
-            elif (osv, module) not in findings or findings[(osv, module)][1] == "?":
-                findings[(osv, module)] = (frame, fixed)
+            owner = moved_to(module, frame.get("package", ""), listed.get(osv, set()), binary_modules)
+            if owner:
+                # the fixed version of a moved finding is the given module's, so it shows as ? unless a finding filed
+                # under the right module gives it
+                moved.add((osv, module, owner))
+                findings.setdefault((osv, owner), (binary_modules[owner], None))
+            elif (osv, module) not in findings or findings[(osv, module)][1] is None:
+                findings[(osv, module)] = (frame.get("version", "?"), finding.get("fixed_version") or "none")
     advisories = {osv for osv, _ in findings}
 
     failed = False
     print(f"== {label}: {plural(len(advisories), 'advisory', 'advisories')}, "
           f"{plural(len(findings), 'row', 'rows')} (one per advisory and module) (vulnerability database {db_date})")
-    for (osv, module), (frame, fixed) in sorted(findings.items()):
+    for (osv, module), (version, fixed) in sorted(findings.items()):
         if module in ("stdlib", "toolchain"):
             status, failed = "FAIL (Go standard library)", True
         elif (osv, module) in allowlist:
             status = "allowed: " + allowlist[(osv, module)]
         else:
             status, failed = "FAIL (not on the allowlist)", True
-        print(f"{osv}  {module}@{frame.get('version', '?')}  fixed in {fixed}  {summaries.get(osv, '')}")
+        print(f"{osv}  {module}@{version}  fixed in {fixed or '?'}  {summaries.get(osv, '')}")
         print(f"    {status}")
-    for osv, module, listed_module in sorted(moved):
-        print(f"NOTE: govulncheck filed {osv} findings in {listed_module} under {module}, which the advisory doesn't "
-              f"list; checked under {listed_module}")
+    for osv, module, owner in sorted(moved):
+        print(f"NOTE: govulncheck filed {osv} findings in {owner} under its parent module {module}; checked under "
+              f"{owner}")
     for osv, module in sorted(set(allowlist) - set(findings)):
         print(f"NOTE: allowlist entry {label} {osv} {module} no longer matches a finding; remove it")
     return failed
 
 
-def moved_to(module, package, listed_modules):
-    """The advisory's listed module that holds package, when govulncheck filed it under a module the advisory doesn't
-    list. None when the module is listed, is the standard library, or no listed module holds the package."""
-    if module in listed_modules or module in ("stdlib", "toolchain"):
-        return None
-    holders = [m for m in listed_modules if package == m or package.startswith(m + "/")]
-    return max(holders, key=len) if holders else None
+def moved_to(module, package, listed_modules, binary_modules):
+    """The module that holds package in the binary, when govulncheck filed the finding under a parent of that module
+    and the advisory lists that module, or None. Never a standard-library finding: stdlib is no module's parent."""
+    holders = [m for m in binary_modules if package == m or package.startswith(m + "/")]
+    owner = max(holders, key=len) if holders else None
+    if owner and owner.startswith(module + "/") and owner in listed_modules:
+        return owner
+    return None
 
 
 def check_crypto_deps(allowlist_path, deps_path):

@@ -30,16 +30,22 @@ def finding(osv, module, version, fixed, package=None, function=None):
     return {"finding": result}
 
 
-def scan(*findings, affected=None):
-    """A govulncheck JSON stream: config first, one osv message per advisory, then the findings. affected maps an
-    advisory ID to the modules it lists; by default it lists the modules of its findings."""
+def scan(*findings, affected=None, modules=None):
+    """A govulncheck JSON stream: config, the binary's module list, one osv message per advisory, then the findings.
+    affected maps an advisory ID to the modules it lists; by default it lists the modules of its findings. modules maps
+    module path to version; by default the binary has the third-party modules of the findings."""
+    frames = [f["finding"]["trace"][0] for f in findings]
+    if modules is None:
+        modules = {fr["module"]: fr["version"] for fr in frames if fr.get("module") not in (None, "stdlib", "toolchain")}
     messages = [{"config": {"protocol_version": "v1.0.0", "scanner_name": "govulncheck", "scan_mode": "binary",
-                            "db_last_modified": "2026-11-24T15:56:00Z"}}]
+                            "db_last_modified": "2026-11-24T15:56:00Z"}},
+                {"SBOM": {"go_version": "go1.27.4", "modules": [{"path": m, "version": v} for m, v in modules.items()],
+                          "roots": ["github.com/opentofu/opentofu"]}}]
     for osv in sorted({f["finding"]["osv"] for f in findings}):
-        modules = (affected or {}).get(osv) or sorted({f["finding"]["trace"][0].get("module") for f in findings
-                                                       if f["finding"]["osv"] == osv} - {None})
+        listed = (affected or {}).get(osv) or sorted({f["finding"]["trace"][0].get("module") for f in findings
+                                                      if f["finding"]["osv"] == osv} - {None})
         messages.append({"osv": {"id": osv, "summary": "summary of " + osv,
-                                 "affected": [{"package": {"name": m, "ecosystem": "Go"}} for m in modules]}})
+                                 "affected": [{"package": {"name": m, "ecosystem": "Go"}} for m in listed]}})
     messages.extend(findings)
     return "\n".join(json.dumps(m, indent=2) for m in messages) + "\n"
 
@@ -52,6 +58,8 @@ X_NET_HTML = [
 ZSTD = [finding("GO-2026-6865", "github.com/klauspost/compress", "v1.19.2", "v1.20.2")]
 OTEL = "go.opentelemetry.io/otel"
 OTEL_6974 = {"GO-2026-6974": [OTEL + "/sdk", OTEL + "/sdk/log", OTEL + "/trace"]}
+# the otel modules in the tofu binary, as govulncheck's SBOM message lists them
+OTEL_MODULES = {OTEL: "v1.45.0", OTEL + "/sdk": "v1.45.0", OTEL + "/sdk/log": "v0.21.0", OTEL + "/trace": "v1.45.0"}
 
 VULN_ALLOWLIST = """\
 # comment and blank lines are ignored
@@ -190,9 +198,9 @@ class CheckAllowlistTest(unittest.TestCase):
         self.assertIn("GO-2026-9999  ?@v1", out)
         self.assertIn("FAIL (not on the allowlist)", out)
 
-    def test_vuln_finding_filed_under_an_unlisted_module_is_checked_under_its_listed_module(self):
+    def test_vuln_finding_filed_under_a_parent_module_is_checked_under_its_own_module(self):
         # govulncheck v1.10.0 sometimes files GO-2026-6974's otel/trace and otel/sdk/log packages under the root otel
-        # module, which the advisory doesn't list, without a fixed version
+        # module, which the advisory doesn't list, without a fixed version (golang/go#83376)
         misfiled = [finding("GO-2026-6974", OTEL, "v1.45.0", None, OTEL + "/trace", "Start"),
                     finding("GO-2026-6974", OTEL, "v1.45.0", None, OTEL + "/sdk/log/internal/attrnorm", "Truncate")]
         right = [finding("GO-2026-6974", OTEL + "/sdk", "v1.45.0", "v1.47.0"),
@@ -200,36 +208,81 @@ class CheckAllowlistTest(unittest.TestCase):
         entries = "".join(f"tofu GO-2026-6974 {OTEL}/{m} tracing is off\n" for m in ("sdk", "sdk/log", "trace"))
         for order in (misfiled + right, right + misfiled):
             with self.subTest(first=order[0]["finding"]["trace"][0]["module"]):
-                rc, out = self.vuln(VULN_ALLOWLIST + entries, scan(*X_NET_HTML, *order, affected=OTEL_6974))
+                rc, out = self.vuln(VULN_ALLOWLIST + entries,
+                                    scan(*X_NET_HTML, *order, affected=OTEL_6974, modules=OTEL_MODULES))
                 self.assertEqual(rc, 0, out)
                 self.assertIn("== tofu: 2 advisories, 4 rows (", out)
                 self.assertNotIn(f"{OTEL}@", out)
                 self.assertIn(f"GO-2026-6974  {OTEL}/trace@v1.45.0  fixed in v1.47.0", out)
-                self.assertIn(f"GO-2026-6974  {OTEL}/sdk/log@?  fixed in ?", out)
-                self.assertIn(f"NOTE: govulncheck filed GO-2026-6974 findings in {OTEL}/trace under {OTEL}, which "
-                              f"the advisory doesn't list; checked under {OTEL}/trace", out)
+                self.assertIn(f"GO-2026-6974  {OTEL}/sdk/log@v0.21.0  fixed in ?", out)
+                self.assertIn(f"NOTE: govulncheck filed GO-2026-6974 findings in {OTEL}/trace under its parent module "
+                              f"{OTEL}; checked under {OTEL}/trace", out)
         # the moved finding needs its own module's entry
         rc, out = self.vuln(VULN_ALLOWLIST + entries.replace("/sdk/log ", "/sdk/metric "),
-                            scan(*X_NET_HTML, *misfiled, *right, affected=OTEL_6974))
+                            scan(*X_NET_HTML, *misfiled, *right, affected=OTEL_6974, modules=OTEL_MODULES))
         self.assertEqual(rc, 1, out)
-        self.assertIn(f"GO-2026-6974  {OTEL}/sdk/log@?  fixed in ?  summary of GO-2026-6974\n"
+        self.assertIn(f"GO-2026-6974  {OTEL}/sdk/log@v0.21.0  fixed in ?  summary of GO-2026-6974\n"
                       "    FAIL (not on the allowlist)", out)
+
+    def test_vuln_finding_filed_under_a_listed_parent_module_is_checked_under_its_own_module(self):
+        # govulncheck also files otel/sdk/log packages under otel/sdk, which the advisory lists too: the otel/sdk entry
+        # must not pass them
+        misfiled = finding("GO-2026-6974", OTEL + "/sdk", "v1.45.0", "v1.47.0", OTEL + "/sdk/log/internal/attrnorm",
+                           "Truncate")
+        allowlist = VULN_ALLOWLIST + f"tofu GO-2026-6974 {OTEL}/sdk tracing is off\n"
+        rc, out = self.vuln(allowlist, scan(*X_NET_HTML, misfiled, affected=OTEL_6974, modules=OTEL_MODULES))
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"GO-2026-6974  {OTEL}/sdk/log@v0.21.0  fixed in ?  summary of GO-2026-6974\n"
+                      "    FAIL (not on the allowlist)", out)
+        self.assertIn(f"NOTE: govulncheck filed GO-2026-6974 findings in {OTEL}/sdk/log under its parent module "
+                      f"{OTEL}/sdk", out)
+
+    def test_vuln_finding_is_moved_only_to_the_module_that_holds_it_in_the_binary(self):
+        # the package path alone can't tell where one module ends and the next begins
+        cases = {
+            # a /v2 module is a separate module: its finding must not pass on the v1 entry
+            "major version": (finding("GO-2026-9001", "example.com/foo/v2", "v2.1.0", "v2.2.0", "example.com/foo/v2/x"),
+                              ["example.com/foo"], {"example.com/foo": "v1.4.0", "example.com/foo/v2": "v2.1.0"},
+                              "example.com/foo"),
+            # otel/sdk/log is its own module: when the advisory lists only otel/sdk, the otel/sdk entry must not pass it
+            "nested module": (finding("GO-2026-9001", OTEL, "v1.45.0", None, OTEL + "/sdk/log/internal/attrnorm"),
+                              [OTEL + "/sdk"], OTEL_MODULES, OTEL + "/sdk"),
+            # a finding without a module, or under a module that doesn't hold its package, stays where it is
+            "no module": (finding("GO-2026-9001", None, "v1.45.0", None, OTEL + "/trace"),
+                          [OTEL + "/trace"], OTEL_MODULES, OTEL + "/trace"),
+            "unrelated module": (finding("GO-2026-9001", "example.com/bar", "v1.0.0", None, OTEL + "/trace"),
+                                 [OTEL + "/trace"], {**OTEL_MODULES, "example.com/bar": "v1.0.0"}, OTEL + "/trace"),
+        }
+        for name, (stray, listed, modules, entry) in cases.items():
+            with self.subTest(name):
+                allowlist = VULN_ALLOWLIST + f"tofu GO-2026-9001 {entry} listed for {entry}\n"
+                rc, out = self.vuln(allowlist, scan(*X_NET_HTML, stray, affected={"GO-2026-9001": listed},
+                                                    modules=modules))
+                self.assertEqual(rc, 1, out)
+                self.assertIn("FAIL (not on the allowlist)", out)
+                self.assertNotIn("NOTE: govulncheck filed", out)
+                self.assertIn(f"NOTE: allowlist entry tofu GO-2026-9001 {entry} no longer matches", out)
 
     def test_vuln_standard_library_finding_is_never_moved(self):
         # standard-library findings always fail, even when the advisory doesn't list stdlib and the package path looks
         # like a listed module's
         stdlib = finding("GO-2026-6603", "stdlib", "v1.27.1", "v1.27.2", "golang.org/x/net/http2")
         allowlist = VULN_ALLOWLIST + "tofu GO-2026-6603 golang.org/x/net listed for golang.org/x/net\n"
-        rc, out = self.vuln(allowlist, scan(*X_NET_HTML, stdlib, affected={"GO-2026-6603": ["golang.org/x/net"]}))
+        rc, out = self.vuln(allowlist, scan(*X_NET_HTML, stdlib, affected={"GO-2026-6603": ["golang.org/x/net"]},
+                                            modules={"golang.org/x/net": "v0.57.0"}))
         self.assertEqual(rc, 1, out)
         self.assertIn("FAIL (Go standard library)", out)
 
-    def test_vuln_finding_under_an_unlisted_module_outside_every_listed_module_stays(self):
-        stray = finding("GO-2026-6974", OTEL, "v1.45.0", None, OTEL + "/baggage", "Parse")
-        rc, out = self.vuln(VULN_ALLOWLIST, scan(*X_NET_HTML, stray, affected=OTEL_6974))
-        self.assertEqual(rc, 1, out)
-        self.assertIn(f"GO-2026-6974  {OTEL}@v1.45.0  fixed in none", out)
-        self.assertIn("FAIL (not on the allowlist)", out)
+    def test_vuln_finding_of_an_unlisted_module_stays(self):
+        # otel/baggage is in the root otel module, and a module-level finding has no package to move by
+        for package in (OTEL + "/baggage", None):
+            with self.subTest(package=package):
+                stray = finding("GO-2026-6974", OTEL, "v1.45.0", None, package, "Parse" if package else None)
+                rc, out = self.vuln(VULN_ALLOWLIST, scan(*X_NET_HTML, stray, affected=OTEL_6974, modules=OTEL_MODULES))
+                self.assertEqual(rc, 1, out)
+                self.assertIn(f"GO-2026-6974  {OTEL}@v1.45.0  fixed in none", out)
+                self.assertIn("FAIL (not on the allowlist)", out)
+                self.assertNotIn("NOTE: govulncheck filed", out)
 
     def test_vuln_standard_library_finding_fails_when_advisory_also_listed_for_third_party(self):
         # GO-2026-6603 covers golang.org/x/net and net/http; the listed x/net row must not hide the stdlib row
