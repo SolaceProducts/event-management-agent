@@ -3,9 +3,10 @@
 
 govulncheck <allowlist> <binary label>=<govulncheck -format json output> [<binary label>=<output> ...]
     Pass every binary in one call, so the labels on the command line are the only valid ones: an allowlist entry
-    with any other label fails.
+    with any other label fails, and so does a label given twice.
     Go standard-library findings always fail, because a Go bump fixes them.
-    Third-party findings fail unless the allowlist has the binary label and the advisory ID.
+    Third-party findings fail unless the allowlist has the binary label, the advisory ID and the module: one
+    advisory can cover several modules, and each one needs its own entry.
     Allowlist entries that no longer match only print a note: the vulnerability database changes
     without a PR, and that alone should not turn the build red.
 
@@ -13,13 +14,21 @@ crypto-deps <allowlist> <file with one package path per line>
     Any package not on the allowlist fails, and so does any allowlist entry that no longer matches,
     so the list stays exactly what the binary contains.
 
-Allowlist lines: the key (govulncheck: binary label and advisory ID; crypto-deps: package path),
+opentofu-version <OpenTofu version being built> <allowlist> [<allowlist> ...]
+    Each allowlist must have the line "# Reviewed for OpenTofu v<version>" with the version being built. The
+    reasons hold for one OpenTofu version only, so a bump fails here until someone rechecks them.
+
+Allowlist lines: the key (govulncheck: binary label, advisory ID and module; crypto-deps: package path),
 then a one-line reason. Blank lines and lines starting with # are ignored. A key listed twice fails.
 
 Tests: test_check_allowlist.py, run by Dockerfile.fips before the checks.
 """
 import json
+import os
+import re
 import sys
+
+REVIEWED_FOR = re.compile(r"^# Reviewed for OpenTofu v(\S+)$")
 
 
 def read_allowlist(path, key_fields):
@@ -57,15 +66,19 @@ def read_json_stream(path):
 
 
 def check_govulncheck(allowlist_path, scans):
-    entries = read_allowlist(allowlist_path, 2)
+    entries = read_allowlist(allowlist_path, 3)
     labels = [label for label, _ in scans]
+    repeated = sorted({label for label in labels if labels.count(label) > 1})
+    if repeated:
+        sys.exit(f"FAIL: binary label given more than once: {', '.join(repeated)}; each binary needs its own label")
     failed = False
-    for label, osv in sorted(entries):
+    for label, osv, module in sorted(entries):
         if label not in labels:
-            print(f"FAIL: allowlist entry {label} {osv}: {label} matches no binary ({', '.join(labels)})")
+            print(f"FAIL: allowlist entry {label} {osv} {module}: {label} matches no binary ({', '.join(labels)})")
             failed = True
     for label, json_path in scans:
-        allowlist = {osv: reason for (entry_label, osv), reason in entries.items() if entry_label == label}
+        allowlist = {(osv, module): reason for (entry_label, osv, module), reason in entries.items()
+                     if entry_label == label}
         if check_scan(label, allowlist, json_path):
             failed = True
     return failed
@@ -95,14 +108,14 @@ def check_scan(label, allowlist, json_path):
     for (osv, module), (frame, fixed) in sorted(findings.items()):
         if module in ("stdlib", "toolchain"):
             status, failed = "FAIL (Go standard library)", True
-        elif osv in allowlist:
-            status = "allowed: " + allowlist[osv]
+        elif (osv, module) in allowlist:
+            status = "allowed: " + allowlist[(osv, module)]
         else:
             status, failed = "FAIL (not on the allowlist)", True
         print(f"{osv}  {module}@{frame.get('version', '?')}  fixed in {fixed}  {summaries.get(osv, '')}")
         print(f"    {status}")
-    for osv in sorted(set(allowlist) - advisories):
-        print(f"NOTE: allowlist entry {label} {osv} no longer matches a finding; remove it")
+    for osv, module in sorted(set(allowlist) - set(findings)):
+        print(f"NOTE: allowlist entry {label} {osv} {module} no longer matches a finding; remove it")
     return failed
 
 
@@ -120,6 +133,24 @@ def check_crypto_deps(allowlist_path, deps_path):
     return bool(new or stale)
 
 
+def check_opentofu_version(version, allowlist_paths):
+    failed = False
+    for path in allowlist_paths:
+        with open(path) as f:
+            reviewed = [m.group(1) for m in map(REVIEWED_FOR.match, f.read().splitlines()) if m]
+        if len(reviewed) != 1:
+            print(f'FAIL: {path} needs exactly one line "# Reviewed for OpenTofu v<version>", found {len(reviewed)}')
+            failed = True
+        elif reviewed[0] != version:
+            print(f"FAIL: {path} was reviewed for OpenTofu v{reviewed[0]}, but the build is for v{version}. Rerun "
+                  f"govulncheck in source mode on the new tag, recheck every reason in the list, recheck the crypto "
+                  f"modules named in Dockerfile.fips's crypto step, then update the Reviewed line")
+            failed = True
+    if not failed:
+        print(f"== Reviewed for OpenTofu v{version}: {', '.join(os.path.basename(p) for p in allowlist_paths)}")
+    return failed
+
+
 if __name__ == "__main__":
     if len(sys.argv) >= 4 and sys.argv[1] == "govulncheck":
         scans = [tuple(arg.split("=", 1)) for arg in sys.argv[3:]]
@@ -127,4 +158,6 @@ if __name__ == "__main__":
             sys.exit(1 if check_govulncheck(sys.argv[2], scans) else 0)
     if len(sys.argv) == 4 and sys.argv[1] == "crypto-deps":
         sys.exit(1 if check_crypto_deps(*sys.argv[2:]) else 0)
+    if len(sys.argv) >= 4 and sys.argv[1] == "opentofu-version":
+        sys.exit(1 if check_opentofu_version(sys.argv[2], sys.argv[3:]) else 0)
     sys.exit(__doc__)

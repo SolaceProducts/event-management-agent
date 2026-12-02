@@ -5,12 +5,16 @@
 # This code doesn't go through the Go FIPS module, and GODEBUG=fips140=only doesn't block it, so each reason
 # names what in EMA's use of tofu keeps it from running. A new package, or one that is gone, fails the build.
 # Format: <package path> <one-line reason>.
+# The build fails when TOFU_VERSION in Dockerfile.fips differs from the Reviewed line below: on a bump, recheck
+# every reason and the crypto modules named in Dockerfile.fips's crypto step, then update that line.
 #
 # How EMA runs tofu: plan, apply, import and destroy only, never init; the provider comes from .terraformrc
 # dev_overrides; the generated config has one solacebroker provider, local state, no backend, module, encryption,
 # provisioner or connection block, and calls no functions. EMA sets no TF_ENCRYPTION variable, but tofu inherits the
 # pod's environment, so a customer who sets TF_ENCRYPTION in the pod turns state encryption on (pbkdf2, KMS key
 # providers) without any change in EMA.
+
+# Reviewed for OpenTofu v1.13.10
 
 # Provider install: checks the OpenPGP signature of a downloaded provider. EMA uses dev_overrides and never runs init.
 github.com/ProtonMail/go-crypto/bitcurves Provider install (OpenPGP signature check); EMA uses dev_overrides, never init

@@ -45,7 +45,8 @@ ZSTD = [finding("GO-2026-6865", "github.com/klauspost/compress", "v1.19.2", "v1.
 VULN_ALLOWLIST = """\
 # comment and blank lines are ignored
 
-tofu GO-2026-6860 Not called: tofu doesn't import golang.org/x/net/html
+# Reviewed for OpenTofu v1.13.10
+tofu GO-2026-6860 golang.org/x/net Not called: tofu doesn't import golang.org/x/net/html
 """
 
 CRYPTO_DEPS = "golang.org/x/crypto/ssh\ngolang.org/x/crypto/bcrypt\n"
@@ -133,7 +134,7 @@ class CheckAllowlistTest(unittest.TestCase):
         rc, out = self.vulns(VULN_ALLOWLIST, {"tofu": scan(), "terraform-provider-solacebroker": scan(*X_NET_HTML)})
         self.assertEqual(rc, 1, out)
         self.assertIn("FAIL (not on the allowlist)", out)
-        self.assertIn("NOTE: allowlist entry tofu GO-2026-6860 no longer matches", out)
+        self.assertIn("NOTE: allowlist entry tofu GO-2026-6860 golang.org/x/net no longer matches", out)
 
     def test_vuln_two_binaries_pass(self):
         rc, out = self.vulns(VULN_ALLOWLIST, {"tofu": scan(*X_NET_HTML), "terraform-provider-solacebroker": scan()})
@@ -143,20 +144,20 @@ class CheckAllowlistTest(unittest.TestCase):
 
     def test_vuln_label_matching_no_binary_fails(self):
         # a typo in the label must not leave the entry unchecked
-        allowlist = VULN_ALLOWLIST + "opentofu GO-2026-6865 label typo\n"
+        allowlist = VULN_ALLOWLIST + "opentofu GO-2026-6865 github.com/klauspost/compress label typo\n"
         rc, out = self.vulns(allowlist, {"tofu": scan(*X_NET_HTML), "terraform-provider-solacebroker": scan()})
         self.assertEqual(rc, 1, out)
         self.assertIn("opentofu matches no binary (tofu, terraform-provider-solacebroker)", out)
 
     def test_vuln_duplicate_entry_fails(self):
-        rc, out = self.vuln(VULN_ALLOWLIST + "tofu GO-2026-6860 listed twice\n", scan(*X_NET_HTML))
+        rc, out = self.vuln(VULN_ALLOWLIST + "tofu GO-2026-6860 golang.org/x/net listed twice\n", scan(*X_NET_HTML))
         self.assertEqual(rc, 1, out)
-        self.assertIn("duplicate of line 3", out)
+        self.assertIn("duplicate of line 4", out)
 
     def test_vuln_standard_library_finding_fails_even_if_listed(self):
         for module in ("stdlib", "toolchain"):
             with self.subTest(module=module):
-                allowlist = VULN_ALLOWLIST + "tofu GO-2026-9999 listed on purpose\n"
+                allowlist = VULN_ALLOWLIST + f"tofu GO-2026-9999 {module} listed on purpose\n"
                 rc, out = self.vuln(allowlist, scan(finding("GO-2026-9999", module, "v1.27.4", "v1.27.5")))
                 self.assertEqual(rc, 1, out)
                 self.assertIn("FAIL (Go standard library)", out)
@@ -165,7 +166,7 @@ class CheckAllowlistTest(unittest.TestCase):
         # GO-2026-6603 covers golang.org/x/net and net/http; the listed x/net row must not hide the stdlib row
         x_net = finding("GO-2026-6603", "golang.org/x/net", "v0.57.0", "v0.60.0", "golang.org/x/net/http2")
         stdlib = finding("GO-2026-6603", "stdlib", "v1.27.1", "v1.27.2", "net/http")
-        allowlist = VULN_ALLOWLIST + "tofu GO-2026-6603 listed for golang.org/x/net\n"
+        allowlist = VULN_ALLOWLIST + "tofu GO-2026-6603 golang.org/x/net listed for golang.org/x/net\n"
         for order in ([x_net, stdlib], [stdlib, x_net]):
             with self.subTest(first=order[0]["finding"]["trace"][0]["module"]):
                 rc, out = self.vuln(allowlist, scan(*X_NET_HTML, *order))
@@ -174,10 +175,36 @@ class CheckAllowlistTest(unittest.TestCase):
                 self.assertIn("allowed: listed for golang.org/x/net", out)
                 self.assertIn("FAIL (Go standard library)", out)
 
-    def test_vuln_stale_entry_is_a_note_only(self):
-        rc, out = self.vuln(VULN_ALLOWLIST + "tofu GO-2099-0001 an advisory that no longer shows up\n", scan(*X_NET_HTML))
+    def test_vuln_entry_for_one_module_fails_another_module(self):
+        # GO-2026-6974 covers four otel modules: an entry for one of them must not pass the others
+        sdk = finding("GO-2026-6974", "go.opentelemetry.io/otel/sdk", "v1.45.0", "v1.47.0")
+        trace = finding("GO-2026-6974", "go.opentelemetry.io/otel/trace", "v1.45.0", "v1.47.0")
+        allowlist = VULN_ALLOWLIST + "tofu GO-2026-6974 go.opentelemetry.io/otel/sdk tracing is off\n"
+        rc, out = self.vuln(allowlist, scan(*X_NET_HTML, sdk, trace))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("GO-2026-6974  go.opentelemetry.io/otel/sdk@v1.45.0  fixed in v1.47.0  summary of GO-2026-6974\n"
+                      "    allowed: tracing is off", out)
+        self.assertIn("GO-2026-6974  go.opentelemetry.io/otel/trace@v1.45.0  fixed in v1.47.0  summary of GO-2026-6974\n"
+                      "    FAIL (not on the allowlist)", out)
+
+    def test_vuln_entry_for_a_module_no_longer_hit_is_a_note(self):
+        allowlist = VULN_ALLOWLIST + "tofu GO-2026-6860 golang.org/x/text the advisory moved to another module\n"
+        rc, out = self.vuln(allowlist, scan(*X_NET_HTML))
         self.assertEqual(rc, 0, out)
-        self.assertIn("NOTE: allowlist entry tofu GO-2099-0001 no longer matches", out)
+        self.assertIn("NOTE: allowlist entry tofu GO-2026-6860 golang.org/x/text no longer matches", out)
+
+    def test_vuln_same_label_twice_fails(self):
+        # two binaries reducing to the same label would check one scan twice and the other never
+        args = [f"tofu={self.write('a.json', scan(*X_NET_HTML))}", f"tofu={self.write('b.json', scan(*ZSTD))}"]
+        rc, out = self.run_checker("govulncheck", self.write("allowlist", VULN_ALLOWLIST), *args)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("binary label given more than once: tofu", out)
+
+    def test_vuln_stale_entry_is_a_note_only(self):
+        rc, out = self.vuln(VULN_ALLOWLIST + "tofu GO-2099-0001 golang.org/x/net an advisory that no longer shows up\n",
+                            scan(*X_NET_HTML))
+        self.assertEqual(rc, 0, out)
+        self.assertIn("NOTE: allowlist entry tofu GO-2099-0001 golang.org/x/net no longer matches", out)
 
     def test_vuln_clean_binary_passes(self):
         rc, out = self.vuln("", scan(), label="terraform-provider-solacebroker")
@@ -194,16 +221,48 @@ class CheckAllowlistTest(unittest.TestCase):
         self.assertEqual(rc, 1, out)
 
     def test_vuln_entry_without_reason_fails(self):
-        rc, out = self.vuln(VULN_ALLOWLIST + "tofu GO-2026-6865\n", scan(*X_NET_HTML, *ZSTD))
+        rc, out = self.vuln(VULN_ALLOWLIST + "tofu GO-2026-6865 github.com/klauspost/compress\n", scan(*X_NET_HTML, *ZSTD))
         self.assertEqual(rc, 1, out)
         self.assertIn("no reason given", out)
+
+    # opentofu-version
+
+    def opentofu_version(self, version, *allowlists):
+        paths = [self.write(f"allowlist{i}", text) for i, text in enumerate(allowlists)]
+        return self.run_checker("opentofu-version", version, *paths)
+
+    def test_opentofu_version_matches_passes(self):
+        rc, out = self.opentofu_version("1.13.10", VULN_ALLOWLIST, "# Reviewed for OpenTofu v1.13.10\n" + CRYPTO_ALLOWLIST)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("== Reviewed for OpenTofu v1.13.10: allowlist0, allowlist1", out)
+
+    def test_opentofu_version_bump_fails(self):
+        rc, out = self.opentofu_version("1.14.0", VULN_ALLOWLIST)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("was reviewed for OpenTofu v1.13.10, but the build is for v1.14.0", out)
+
+    def test_opentofu_version_one_list_not_updated_fails(self):
+        rc, out = self.opentofu_version("1.14.0", VULN_ALLOWLIST.replace("v1.13.10", "v1.14.0"),
+                                        "# Reviewed for OpenTofu v1.13.10\n" + CRYPTO_ALLOWLIST)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("allowlist1 was reviewed for OpenTofu v1.13.10", out)
+        self.assertNotIn("allowlist0 was reviewed", out)
+
+    def test_opentofu_version_line_missing_or_repeated_fails(self):
+        for text in (CRYPTO_ALLOWLIST, "# Reviewed for OpenTofu v1.13.10\n" + VULN_ALLOWLIST,
+                     VULN_ALLOWLIST.replace("# Reviewed for OpenTofu v1.13.10", "# OpenTofu v1.13.10")):
+            with self.subTest(text=text.splitlines()[:3]):
+                rc, out = self.opentofu_version("1.13.10", text)
+                self.assertEqual(rc, 1, out)
+                self.assertIn('needs exactly one line "# Reviewed for OpenTofu v<version>"', out)
 
     # usage
 
     def test_wrong_arguments_fail(self):
         allowlist = self.write("allowlist", VULN_ALLOWLIST)
         for args in (["crypto-deps"], ["govulncheck", allowlist], ["govulncheck", allowlist, "tofu"],
-                     ["govulncheck", allowlist, "=scan.json"], ["govulncheck", allowlist, "tofu="]):
+                     ["govulncheck", allowlist, "=scan.json"], ["govulncheck", allowlist, "tofu="],
+                     ["opentofu-version", "1.13.10"]):
             with self.subTest(args=args[2:]):
                 rc, out = self.run_checker(*args)
                 self.assertNotEqual(rc, 0, out)

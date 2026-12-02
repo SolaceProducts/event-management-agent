@@ -16,7 +16,8 @@ ARG GO_VERSION=go1.27.4
 ARG GOFIPS140=v1.0.0-c2097c7c
 ARG GOVULNCHECK_VERSION=v1.10.0
 
-# OpenTofu release tag and the commit it must point to. Bump both together.
+# OpenTofu release tag and the commit it must point to. Bump both together. The build then fails until both allowlists
+# in fips/ are rechecked for the new tag and their Reviewed line is updated.
 ARG TOFU_VERSION=1.13.10
 ARG TOFU_COMMIT=4dcfb2efaaf7d3e95a92d1c10b7fd000e82bc51f
 
@@ -90,8 +91,15 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
 # The allowlists and their checker (fips/check-allowlist.py). Copied late, so editing a list reruns only the checks.
 COPY fips/ /src/fips/
 
-# The checker's own tests, so a broken checker can't let the checks below pass
-RUN python3 -m unittest discover -s /src/fips -p 'test_*.py'
+# The checker's own tests, so a broken checker can't let the checks below pass. Their output is prefixed with "test| ",
+# so the job summary doesn't take the tests' sample findings for real ones.
+RUN out="$(python3 -m unittest discover -s /src/fips -p 'test_*.py' 2>&1)"; rc=$?; \
+    printf '%s\n' "$out" | sed 's/^/test| /'; \
+    [ "$rc" = 0 ] || { echo "FAIL: the allowlist checker's own tests failed, see the test| lines" >&2; exit 1; }
+
+# The allowlist reasons hold for one OpenTofu version: fail until both lists are rechecked for TOFU_VERSION
+RUN python3 /src/fips/check-allowlist.py opentofu-version "${TOFU_VERSION}" \
+      /src/fips/govulncheck-allowlist.txt /src/fips/opentofu-crypto-allowlist.txt
 
 # Crypto outside the Go standard library in OpenTofu, by path: "crypto" anywhere in the path (the provider's FIPS build
 # check uses the same rule), plus crypto modules found in OpenTofu v1.13.10 without "crypto" in their path. Crypto in
@@ -106,8 +114,8 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     python3 /src/fips/check-allowlist.py crypto-deps /src/fips/opentofu-crypto-allowlist.txt /out/opentofu-crypto-deps.txt
 
 # Known Go vulnerabilities in both binaries. Go standard-library findings always fail (bump Go); third-party findings
-# fail unless fips/govulncheck-allowlist.txt has them with a reason. In JSON mode govulncheck exits 0 even with
-# findings, so any other exit code means the scan didn't run, which always fails.
+# fail unless fips/govulncheck-allowlist.txt has them, per module, with a reason. In JSON mode govulncheck exits 0
+# even with findings, so any other exit code means the scan didn't run, which always fails.
 # The scan downloads the vulnerability database, which changes without a PR, so it must not come from the build cache:
 # a new VULN_SCAN_ID reruns this step only. The workflow passes its run ID; for a fresh scan in a local build, pass
 # --build-arg VULN_SCAN_ID=$(date +%s). The report shows the database date.
