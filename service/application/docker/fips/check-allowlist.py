@@ -6,7 +6,8 @@ govulncheck <allowlist> <binary label>=<govulncheck -format json output> [<binar
     with any other label fails, and so does a label given twice.
     Go standard-library findings always fail, because a Go bump fixes them.
     Third-party findings fail unless the allowlist has the binary label, the advisory ID and the module: one
-    advisory can cover several modules, and each one needs its own entry.
+    advisory can cover several modules, and each one needs its own entry. An entry whose module isn't a third-party
+    module path (no dot in its first part, like stdlib, toolchain or a line without the module) fails.
     Allowlist entries that no longer match only print a note: the vulnerability database changes
     without a PR, and that alone should not turn the build red.
 
@@ -71,6 +72,11 @@ def check_govulncheck(allowlist_path, scans):
     repeated = sorted({label for label in labels if labels.count(label) > 1})
     if repeated:
         sys.exit(f"FAIL: binary label given more than once: {', '.join(repeated)}; each binary needs its own label")
+    for label, osv, module in sorted(entries):
+        if "." not in module.split("/")[0]:
+            sys.exit(f"FAIL: allowlist entry {label} {osv} {module}: {module} is not a third-party module path. "
+                     f"Lines are <binary> <advisory ID> <module> <reason>, and Go standard-library findings can't be "
+                     f"allowed")
     failed = False
     for label, osv, module in sorted(entries):
         if label not in labels:
@@ -104,7 +110,8 @@ def check_scan(label, allowlist, json_path):
     advisories = {osv for osv, _ in findings}
 
     failed = False
-    print(f"== {label}: {len(advisories)} advisories (vulnerability database {db_date})")
+    print(f"== {label}: {len(advisories)} advisories, {len(findings)} rows (one per advisory and module) "
+          f"(vulnerability database {db_date})")
     for (osv, module), (frame, fixed) in sorted(findings.items()):
         if module in ("stdlib", "toolchain"):
             status, failed = "FAIL (Go standard library)", True

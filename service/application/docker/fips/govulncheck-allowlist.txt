@@ -1,6 +1,6 @@
 # Known third-party vulnerabilities allowed in the FIPS image's Go binaries. Checked by check-allowlist.py.
 # Format: <binary> <advisory ID> <module> <one-line reason>. Binaries: tofu, terraform-provider-solacebroker.
-# One advisory can cover several modules (GO-2026-6974: four otel modules); each module needs its own entry.
+# One advisory can cover several modules (GO-2026-6974: three otel modules); each module needs its own entry.
 # Go standard-library findings can't be allowed here: bump GO_IMAGE and GO_VERSION instead.
 # Each reason says why EMA's use of the binary doesn't reach the code. "Not called" comes from a source-mode run,
 # govulncheck ./cmd/tofu on the OpenTofu tag in Dockerfile.fips. Remove an entry once a new OpenTofu tag fixes it.
@@ -26,7 +26,7 @@ tofu GO-2026-6617 golang.org/x/net HTTP/2 in x/net; tofu sends no HTTP requests 
 tofu GO-2026-6860 golang.org/x/net Not called: tofu doesn't import golang.org/x/net/html
 tofu GO-2026-6865 github.com/klauspost/compress zstd decoding in go-getter, which downloads modules; EMA's config has no modules and EMA never runs init
 tofu GO-2026-6866 golang.org/x/net Not called: tofu doesn't import golang.org/x/net/html
-tofu GO-2026-6974 go.opentelemetry.io/otel Tracing code; tofu turns tracing on only when OTEL_TRACES_EXPORTER=otlp, which EMA doesn't set
+tofu GO-2026-6974 go.opentelemetry.io/otel Keep even when the build says it no longer matches: govulncheck reports this module in some runs and not others, at module level only (the advisory doesn't list it). Tracing code; tofu turns tracing on only when OTEL_TRACES_EXPORTER=otlp, which EMA doesn't set
 tofu GO-2026-6974 go.opentelemetry.io/otel/sdk Tracing code; tofu turns tracing on only when OTEL_TRACES_EXPORTER=otlp, which EMA doesn't set
 tofu GO-2026-6974 go.opentelemetry.io/otel/sdk/log Tracing code; tofu turns tracing on only when OTEL_TRACES_EXPORTER=otlp, which EMA doesn't set
 tofu GO-2026-6974 go.opentelemetry.io/otel/trace Tracing code; tofu turns tracing on only when OTEL_TRACES_EXPORTER=otlp, which EMA doesn't set

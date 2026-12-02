@@ -97,10 +97,6 @@ RUN out="$(python3 -m unittest discover -s /src/fips -p 'test_*.py' 2>&1)"; rc=$
     printf '%s\n' "$out" | sed 's/^/test| /'; \
     [ "$rc" = 0 ] || { echo "FAIL: the allowlist checker's own tests failed, see the test| lines" >&2; exit 1; }
 
-# The allowlist reasons hold for one OpenTofu version: fail until both lists are rechecked for TOFU_VERSION
-RUN python3 /src/fips/check-allowlist.py opentofu-version "${TOFU_VERSION}" \
-      /src/fips/govulncheck-allowlist.txt /src/fips/opentofu-crypto-allowlist.txt
-
 # Crypto outside the Go standard library in OpenTofu, by path: "crypto" anywhere in the path (the provider's FIPS build
 # check uses the same rule), plus crypto modules found in OpenTofu v1.13.10 without "crypto" in their path. Crypto in
 # any other module isn't caught. It doesn't go through the Go FIPS module, so each package must be on
@@ -135,6 +131,11 @@ RUN set -e; \
     python3 /src/fips/check-allowlist.py govulncheck /src/fips/govulncheck-allowlist.txt $scans > /out/govulncheck.txt || failed=1; \
     cat /out/govulncheck.txt; \
     [ "$failed" = 0 ] || { echo "FAIL: govulncheck check, see above" >&2; exit 1; }
+
+# The allowlist reasons hold for one OpenTofu version: fail until both lists are rechecked for TOFU_VERSION. Last, so
+# on a bump the build first shows the new tag's crypto packages and vulnerabilities, then fails here.
+RUN python3 /src/fips/check-allowlist.py opentofu-version "${TOFU_VERSION}" \
+      /src/fips/govulncheck-allowlist.txt /src/fips/opentofu-crypto-allowlist.txt
 
 FROM ${BASE_IMAGE}
 

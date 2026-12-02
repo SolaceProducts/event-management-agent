@@ -120,7 +120,7 @@ class CheckAllowlistTest(unittest.TestCase):
     def test_vuln_listed_finding_passes(self):
         rc, out = self.vuln(VULN_ALLOWLIST, scan(*X_NET_HTML))
         self.assertEqual(rc, 0, out)
-        self.assertIn("1 advisories", out)  # module, package and symbol level count once
+        self.assertIn("1 advisories, 1 rows", out)  # module, package and symbol level count once
         self.assertIn("(vulnerability database 2026-11-24)", out)
         self.assertIn("allowed: Not called", out)
 
@@ -154,13 +154,24 @@ class CheckAllowlistTest(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("duplicate of line 4", out)
 
-    def test_vuln_standard_library_finding_fails_even_if_listed(self):
+    def test_vuln_standard_library_finding_fails(self):
         for module in ("stdlib", "toolchain"):
             with self.subTest(module=module):
-                allowlist = VULN_ALLOWLIST + f"tofu GO-2026-9999 {module} listed on purpose\n"
-                rc, out = self.vuln(allowlist, scan(finding("GO-2026-9999", module, "v1.27.4", "v1.27.5")))
+                rc, out = self.vuln(VULN_ALLOWLIST, scan(finding("GO-2026-9999", module, "v1.27.4", "v1.27.5")))
                 self.assertEqual(rc, 1, out)
                 self.assertIn("FAIL (Go standard library)", out)
+
+    def test_vuln_entry_without_a_module_path_fails(self):
+        # stdlib and toolchain can't be allowed, ? would match a finding without a module, and Not is a line in the
+        # old format without the module column
+        for line in ("tofu GO-2026-9999 stdlib listed on purpose", "tofu GO-2026-9999 toolchain listed on purpose",
+                     "tofu GO-2026-9999 ? no module", "tofu GO-2026-6860 Not called: old format"):
+            with self.subTest(line=line):
+                module = line.split()[2]
+                no_module = {"finding": {"osv": "GO-2026-9999", "fixed_version": "", "trace": [{"version": "v1"}]}}
+                rc, out = self.vuln(VULN_ALLOWLIST + line + "\n", scan(*X_NET_HTML, no_module))
+                self.assertEqual(rc, 1, out)
+                self.assertIn(f"{module} is not a third-party module path", out)
 
     def test_vuln_standard_library_finding_fails_when_advisory_also_listed_for_third_party(self):
         # GO-2026-6603 covers golang.org/x/net and net/http; the listed x/net row must not hide the stdlib row
@@ -176,12 +187,13 @@ class CheckAllowlistTest(unittest.TestCase):
                 self.assertIn("FAIL (Go standard library)", out)
 
     def test_vuln_entry_for_one_module_fails_another_module(self):
-        # GO-2026-6974 covers four otel modules: an entry for one of them must not pass the others
+        # GO-2026-6974 covers three otel modules: an entry for one of them must not pass the others
         sdk = finding("GO-2026-6974", "go.opentelemetry.io/otel/sdk", "v1.45.0", "v1.47.0")
         trace = finding("GO-2026-6974", "go.opentelemetry.io/otel/trace", "v1.45.0", "v1.47.0")
         allowlist = VULN_ALLOWLIST + "tofu GO-2026-6974 go.opentelemetry.io/otel/sdk tracing is off\n"
         rc, out = self.vuln(allowlist, scan(*X_NET_HTML, sdk, trace))
         self.assertEqual(rc, 1, out)
+        self.assertIn("== tofu: 2 advisories, 3 rows (one per advisory and module)", out)
         self.assertIn("GO-2026-6974  go.opentelemetry.io/otel/sdk@v1.45.0  fixed in v1.47.0  summary of GO-2026-6974\n"
                       "    allowed: tracing is off", out)
         self.assertIn("GO-2026-6974  go.opentelemetry.io/otel/trace@v1.45.0  fixed in v1.47.0  summary of GO-2026-6974\n"
