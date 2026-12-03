@@ -1,8 +1,12 @@
 name: Build FIPS Image
 # Builds the FIPS image (service/application/docker/Dockerfile.fips) and checks that it starts.
 # Build only: nothing is pushed. The FIPS checks run inside the image build (see Dockerfile.fips).
+# PRs run it only when they touch the image; main and the daily run check everything, because the vulnerability
+# database changes without a PR. A failed scheduled run notifies whoever last edited the cron line.
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '17 6 * * *'
   push:
     branches:
       - main
@@ -11,6 +15,9 @@ on:
       - '**/*.md'
   pull_request:
     types: [opened, synchronize, reopened]
+    paths:
+      - 'service/application/docker/**'
+      - '.github/workflows/build-fips-image.yaml'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}

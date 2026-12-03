@@ -110,8 +110,9 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     python3 /src/fips/check-allowlist.py crypto-deps /src/fips/opentofu-crypto-allowlist.txt /out/opentofu-crypto-deps.txt
 
 # Known Go vulnerabilities in both binaries. Go standard-library findings always fail (bump Go); third-party findings
-# fail unless fips/govulncheck-allowlist.txt has them, per module, with a reason. In JSON mode govulncheck exits 0
-# even with findings, so any other exit code means the scan didn't run, which always fails.
+# fail unless fips/govulncheck-allowlist.txt has them, per module, with a reason, and an entry that matches no finding
+# fails too. In JSON mode govulncheck exits 0 even with findings, so any other exit code means the scan didn't run,
+# which always fails.
 # The scan downloads the vulnerability database, which changes without a PR, so it must not come from the build cache:
 # a new VULN_SCAN_ID reruns this step only. The workflow passes its run ID; for a fresh scan in a local build, pass
 # --build-arg VULN_SCAN_ID=$(date +%s). The report shows the database date.

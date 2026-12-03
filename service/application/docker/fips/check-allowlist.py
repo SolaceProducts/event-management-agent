@@ -13,8 +13,8 @@ govulncheck <allowlist> <binary label>=<govulncheck -format json output> [<binar
     go.opentelemetry.io/otel, in some runs and not others). When the binary's module list (govulncheck's SBOM
     message) shows the package's module inside the given module, and the advisory lists that module, the finding is
     checked under it, with a note. Any other finding is checked under the module govulncheck gave.
-    Allowlist entries that no longer match only print a note: the vulnerability database changes
-    without a PR, and that alone should not turn the build red.
+    An allowlist entry that no longer matches a finding fails too, as in crypto-deps: if the database later widened
+    that advisory, the old reason would let the new finding in without a review.
 
 crypto-deps <allowlist> <file with one package path per line>
     Any package not on the allowlist fails, and so does any allowlist entry that no longer matches,
@@ -71,7 +71,10 @@ def read_json_stream(path):
             pos += 1
         if pos == len(text):
             return
-        obj, pos = decoder.raw_decode(text, pos)
+        try:
+            obj, pos = decoder.raw_decode(text, pos)
+        except json.JSONDecodeError as e:
+            sys.exit(f"FAIL: {path} is not complete govulncheck JSON output: {e}")
         yield obj
 
 
@@ -157,7 +160,8 @@ def check_scan(label, allowlist, json_path):
         print(f"NOTE: govulncheck filed {osv} findings in {owner} under its parent module {module}; checked under "
               f"{owner}")
     for osv, module in sorted(set(allowlist) - set(findings)):
-        print(f"NOTE: allowlist entry {label} {osv} {module} no longer matches a finding; remove it")
+        print(f"FAIL: allowlist entry {label} {osv} {module} no longer matches a finding; remove it")
+        failed = True
     return failed
 
 

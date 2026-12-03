@@ -76,8 +76,8 @@ CRYPTO_DEPS = "golang.org/x/crypto/ssh\ngolang.org/x/crypto/bcrypt\n"
 CRYPTO_ALLOWLIST = """\
 # comment and blank lines are ignored
 
-golang.org/x/crypto/ssh SSH provisioner connections; EMA's config has no provisioner
-golang.org/x/crypto/bcrypt The bcrypt() function; EMA's config calls no functions
+golang.org/x/crypto/ssh SSH provisioner connections; Event Portal's config has no provisioner
+golang.org/x/crypto/bcrypt The bcrypt() function; Event Portal's config calls no functions
 """
 
 
@@ -157,7 +157,7 @@ class CheckAllowlistTest(unittest.TestCase):
         rc, out = self.vulns(VULN_ALLOWLIST, {"tofu": scan(), "terraform-provider-solacebroker": scan(*X_NET_HTML)})
         self.assertEqual(rc, 1, out)
         self.assertIn("FAIL (not on the allowlist)", out)
-        self.assertIn("NOTE: allowlist entry tofu GO-2026-6860 golang.org/x/net no longer matches", out)
+        self.assertIn("FAIL: allowlist entry tofu GO-2026-6860 golang.org/x/net no longer matches", out)
 
     def test_vuln_two_binaries_pass(self):
         rc, out = self.vulns(VULN_ALLOWLIST, {"tofu": scan(*X_NET_HTML), "terraform-provider-solacebroker": scan()})
@@ -272,7 +272,7 @@ class CheckAllowlistTest(unittest.TestCase):
                 self.assertEqual(rc, 1, out)
                 self.assertIn("FAIL (not on the allowlist)", out)
                 self.assertNotIn("NOTE: govulncheck filed", out)
-                self.assertIn(f"NOTE: allowlist entry tofu GO-2026-9001 {entry} no longer matches", out)
+                self.assertIn(f"FAIL: allowlist entry tofu GO-2026-9001 {entry} no longer matches", out)
 
     def test_vuln_finding_is_not_moved_without_the_binary_module_list(self):
         # without govulncheck's SBOM message nothing shows which module holds a package, so a misfiled finding stays
@@ -284,7 +284,7 @@ class CheckAllowlistTest(unittest.TestCase):
         self.assertIn(f"GO-2026-6974  {OTEL}@v1.45.0  fixed in none  summary of GO-2026-6974\n"
                       "    FAIL (not on the allowlist)", out)
         self.assertNotIn("NOTE: govulncheck filed", out)
-        self.assertIn(f"NOTE: allowlist entry tofu GO-2026-6974 {OTEL}/trace no longer matches", out)
+        self.assertIn(f"FAIL: allowlist entry tofu GO-2026-6974 {OTEL}/trace no longer matches", out)
 
     def test_vuln_standard_library_finding_is_never_moved(self):
         # standard-library findings always fail, even when the advisory doesn't list stdlib and the package path looks
@@ -333,11 +333,11 @@ class CheckAllowlistTest(unittest.TestCase):
         self.assertIn("GO-2026-6974  go.opentelemetry.io/otel/trace@v1.45.0  fixed in v1.47.0  summary of GO-2026-6974\n"
                       "    FAIL (not on the allowlist)", out)
 
-    def test_vuln_entry_for_a_module_no_longer_hit_is_a_note(self):
+    def test_vuln_entry_for_a_module_no_longer_hit_fails(self):
         allowlist = VULN_ALLOWLIST + "tofu GO-2026-6860 golang.org/x/text the advisory moved to another module\n"
         rc, out = self.vuln(allowlist, scan(*X_NET_HTML))
-        self.assertEqual(rc, 0, out)
-        self.assertIn("NOTE: allowlist entry tofu GO-2026-6860 golang.org/x/text no longer matches", out)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("FAIL: allowlist entry tofu GO-2026-6860 golang.org/x/text no longer matches", out)
 
     def test_vuln_same_label_twice_fails(self):
         # two binaries reducing to the same label would check one scan twice and the other never
@@ -346,11 +346,11 @@ class CheckAllowlistTest(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("binary label given more than once: tofu", out)
 
-    def test_vuln_stale_entry_is_a_note_only(self):
+    def test_vuln_stale_entry_fails(self):
         rc, out = self.vuln(VULN_ALLOWLIST + "tofu GO-2099-0001 golang.org/x/net an advisory that no longer shows up\n",
                             scan(*X_NET_HTML))
-        self.assertEqual(rc, 0, out)
-        self.assertIn("NOTE: allowlist entry tofu GO-2099-0001 golang.org/x/net no longer matches", out)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("FAIL: allowlist entry tofu GO-2099-0001 golang.org/x/net no longer matches", out)
 
     def test_vuln_clean_binary_passes(self):
         rc, out = self.vuln("", scan(), label="terraform-provider-solacebroker")
@@ -365,6 +365,13 @@ class CheckAllowlistTest(unittest.TestCase):
     def test_vuln_empty_output_fails(self):
         rc, out = self.vuln(VULN_ALLOWLIST, "")
         self.assertEqual(rc, 1, out)
+
+    def test_vuln_truncated_output_fails(self):
+        # a stream cut mid-object, as from a scan that was killed; the findings before the cut would otherwise pass
+        text = scan(*X_NET_HTML)
+        rc, out = self.vuln(VULN_ALLOWLIST, text[:text.rindex('"function"')])
+        self.assertEqual(rc, 1, out)
+        self.assertIn("is not complete govulncheck JSON output", out)
 
     def test_vuln_entry_without_reason_fails(self):
         rc, out = self.vuln(VULN_ALLOWLIST + "tofu GO-2026-6865 github.com/klauspost/compress\n", scan(*X_NET_HTML, *ZSTD))

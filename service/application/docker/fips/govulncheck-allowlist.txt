@@ -2,29 +2,34 @@
 # Format: <binary> <advisory ID> <module> <one-line reason>. Binaries: tofu, terraform-provider-solacebroker.
 # One advisory can cover several modules (GO-2026-6974: three otel modules); each module needs its own entry.
 # Go standard-library findings can't be allowed here: bump GO_IMAGE and GO_VERSION instead.
-# Each reason says why EMA's use of the binary doesn't reach the code. "Not called" comes from a source-mode run,
-# govulncheck ./cmd/tofu on the OpenTofu tag in Dockerfile.fips. Remove an entry once a new OpenTofu tag fixes it.
+# Each reason says what keeps EMA's use of the binary from reaching the code. "Not called" comes from a source-mode
+# run, govulncheck ./cmd/tofu on the OpenTofu tag in Dockerfile.fips. An entry that no longer matches a finding fails
+# the build: remove it.
 # The build fails when TOFU_VERSION in Dockerfile.fips differs from the Reviewed line below: on a bump, rerun
 # source mode, recheck every reason, then update that line.
 #
-# How EMA runs tofu: plan, apply, import and destroy only, never init; the provider comes from .terraformrc
-# dev_overrides, so nothing is downloaded; the generated config has one solacebroker provider, local state, and no
-# backend, module, encryption or provisioner block. Talking to the broker is the provider's job, not tofu's.
-# Reasons that rest on an environment variable are weaker: tofu inherits the pod's environment, so a customer who
-# sets OTEL_TRACES_EXPORTER=otlp in the pod turns that code on without any change in EMA.
+# How EMA runs tofu: plan, apply, import and destroy only, never init, so tofu installs no provider or module and
+# uses no remote backend (with a backend or module block, plan and apply stop until init runs). The provider comes
+# from .terraformrc dev_overrides. Talking to the broker is the provider's job, not tofu's.
+# The config isn't EMA's: EMA writes the HCL from Event Portal's command to disk as is and doesn't check it. Reasons
+# that say "Event Portal's config has no ..." rest on what Event Portal generates (one solacebroker provider, no
+# provisioner or encryption block), not on anything EMA enforces.
+# Reasons that rest on an environment variable are weaker. EMA passes tofu only TF_VAR_ variables from the command,
+# but tofu inherits the pod's environment, so a customer who sets OTEL_TRACES_EXPORTER=otlp or TF_ENCRYPTION in the
+# pod turns that code on without any change in EMA.
 
 # Reviewed for OpenTofu v1.13.10
 tofu GO-2026-5932 golang.org/x/crypto Not called: tofu doesn't import golang.org/x/crypto/openpgp (it uses ProtonMail's openpgp)
 tofu GO-2026-6179 golang.org/x/mod Not called: tofu doesn't import golang.org/x/mod/sumdb/tlog
 tofu GO-2026-6180 golang.org/x/mod Not called: tofu doesn't import golang.org/x/mod/sumdb
 tofu GO-2026-6443 google.golang.org/grpc Not called: gRPC server code; tofu is only the gRPC client of the provider
-tofu GO-2026-6603 golang.org/x/net HTTP/2 in x/net; tofu sends no HTTP requests in EMA's use (no registry, no remote state, no modules)
-tofu GO-2026-6610 golang.org/x/net HTTP/2 in x/net; tofu sends no HTTP requests in EMA's use (no registry, no remote state, no modules)
-tofu GO-2026-6611 golang.org/x/net HTTP/2 in x/net; tofu sends no HTTP requests in EMA's use (no registry, no remote state, no modules)
-tofu GO-2026-6612 golang.org/x/net HTTP/2 in x/net; tofu sends no HTTP requests in EMA's use (no registry, no remote state, no modules)
-tofu GO-2026-6617 golang.org/x/net HTTP/2 in x/net; tofu sends no HTTP requests in EMA's use (no registry, no remote state, no modules)
+tofu GO-2026-6603 golang.org/x/net HTTP/2 in x/net, which gRPC uses for every call to the provider: in EMA's use the only HTTP/2 peer is the provider process that tofu starts itself. Other peers need init (backends), an encryption block (key providers) or OTEL_TRACES_EXPORTER=otlp; see the header
+tofu GO-2026-6610 golang.org/x/net HTTP/2 client in x/net under net/http, not gRPC: used only by the azurerm, consul, gcs and kubernetes backends, which need init, and the Azure Key Vault, GCP KMS and OpenBao key providers, which need an encryption block; see the header
+tofu GO-2026-6611 golang.org/x/net HTTP/2 in x/net, which gRPC uses for every call to the provider: in EMA's use the only HTTP/2 peer is the provider process that tofu starts itself. Other peers need init (backends), an encryption block (key providers) or OTEL_TRACES_EXPORTER=otlp; see the header
+tofu GO-2026-6612 golang.org/x/net HTTP/2 in x/net, which gRPC uses for every call to the provider: in EMA's use the only HTTP/2 peer is the provider process that tofu starts itself. Other peers need init (backends), an encryption block (key providers) or OTEL_TRACES_EXPORTER=otlp; see the header
+tofu GO-2026-6617 golang.org/x/net HTTP/2 in x/net, which gRPC uses for every call to the provider: in EMA's use the only HTTP/2 peer is the provider process that tofu starts itself. Other peers need init (backends), an encryption block (key providers) or OTEL_TRACES_EXPORTER=otlp; see the header
 tofu GO-2026-6860 golang.org/x/net Not called: tofu doesn't import golang.org/x/net/html
-tofu GO-2026-6865 github.com/klauspost/compress zstd decoding in go-getter, which downloads modules; EMA's config has no modules and EMA never runs init
+tofu GO-2026-6865 github.com/klauspost/compress zstd decoding in go-getter, which downloads modules during init; EMA never runs init
 tofu GO-2026-6866 golang.org/x/net Not called: tofu doesn't import golang.org/x/net/html
 tofu GO-2026-6974 go.opentelemetry.io/otel/sdk Tracing code; tofu turns tracing on only when OTEL_TRACES_EXPORTER=otlp, which EMA doesn't set
 tofu GO-2026-6974 go.opentelemetry.io/otel/sdk/log Tracing code; tofu turns tracing on only when OTEL_TRACES_EXPORTER=otlp, which EMA doesn't set
