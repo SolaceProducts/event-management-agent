@@ -1,8 +1,12 @@
 name: Build FIPS Image
 # Builds the FIPS image (service/application/docker/Dockerfile.fips) and checks that it starts.
 # Build only: nothing is pushed. The FIPS checks run inside the image build (see Dockerfile.fips).
+# PRs run it only when they touch the image; main and the daily run check everything, because the vulnerability
+# database changes without a PR. A failed scheduled run notifies whoever last edited the cron line.
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '17 6 * * *'
   push:
     branches:
       - main
@@ -11,6 +15,9 @@ on:
       - '**/*.md'
   pull_request:
     types: [opened, synchronize, reopened]
+    paths:
+      - 'service/application/docker/**'
+      - '.github/workflows/build-fips-image.yaml'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -42,19 +49,26 @@ jobs:
           mvn -B install -Dmaven.test.skip=true -Dcheckstyle.skip -Dpmd.skip -Dcpd.skip -Dfindbugs.skip -Dspotbugs.skip \
             --file service/pom.xml
       - name: Build FIPS Image
+        id: build
         working-directory: service/application/docker
         env:
           # through env, not ${{ }} in the script: the branch name comes from the PR author
           GITBRANCH: ${{ github.head_ref || github.ref_name }}
+          # new on every run and rerun, so the vulnerability scan never comes from a build cache
+          VULN_SCAN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
         run: |
+          set -o pipefail
           JAR_VERSION=$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout --file ../pom.xml)
           JAR_FILE="event-management-agent-${JAR_VERSION}.jar"
           cp "../target/${JAR_FILE}" .
-          docker build . -f Dockerfile.fips -t "$IMAGE" --platform linux/amd64 \
+          # plain progress and a copy of the log, so the Summary step can show the FIPS checks' output
+          docker build . -f Dockerfile.fips -t "$IMAGE" --platform linux/amd64 --progress=plain \
             --build-arg JAR_FILE="${JAR_FILE}" \
             --build-arg GITHASH="$(git rev-parse HEAD)" \
             --build-arg GITBRANCH="$GITBRANCH" \
-            --build-arg BUILD_TIMESTAMP="$(date -u)"
+            --build-arg BUILD_TIMESTAMP="$(date -u)" \
+            --build-arg VULN_SCAN_ID="$VULN_SCAN_ID" \
+            2>&1 | tee "$RUNNER_TEMP/fips-build.log"
       - name: Check Image
         run: |
           docker run --rm --entrypoint sh "$IMAGE" -c 'java -version && ls -l /opt/ema/terraform /opt/ema/fips'
@@ -69,10 +83,25 @@ jobs:
             echo "provider started"'
       - name: Summary
         if: always()
+        env:
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
         run: |
+          # the FIPS checks' own lines from the build log, without BuildKit's "#<step> <seconds> " prefix, plus the
+          # names of failed checker tests and unittest's FAILED line. A failed test's other "test| " lines are the
+          # checker's sample output, which has FAIL: lines of its own
+          checks=$(sed -E 's/^#[0-9]+ [0-9.]+ //' "$RUNNER_TEMP/fips-build.log" 2>/dev/null |
+            grep -E '^(== |GO-[0-9]+-[0-9]+ |    (allowed|FAIL)|NOTE: |FAIL: |test\| ((FAIL|ERROR): \S+ \(|FAILED \())' || true)
+          case "$BUILD_OUTCOME" in
+            success) status="FIPS checks passed" ;;
+            failure)
+              if grep -q FAIL <<< "$checks"; then status="A FIPS check failed, see below"
+              else status="The build failed, but not in a FIPS check: see the Build FIPS Image log"; fi ;;
+            *) status="Image not built: an earlier step failed" ;;
+          esac
           {
             echo "### FIPS image build"
+            echo "$status"
             echo '```'
-            docker run --rm --entrypoint cat "$IMAGE" /opt/ema/fips/govulncheck.txt 2>/dev/null || echo "image not built"
+            echo "${checks:-(no FIPS check output)}"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

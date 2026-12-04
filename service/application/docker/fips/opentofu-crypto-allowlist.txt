@@ -1,0 +1,98 @@
+# Go packages outside the standard library that OpenTofu compiles in and that look like crypto by path: "crypto"
+# anywhere in the path (the same rule as the provider's FIPS build check), plus three crypto modules without "crypto"
+# in their path (cloudflare/circl, s2a-go's record layer, go-jose's cipher). Checked by check-allowlist.py against
+# go list -deps ./cmd/tofu; the path filter is in Dockerfile.fips. Crypto in any other module isn't caught.
+# This code doesn't go through the Go FIPS module, and GODEBUG=fips140=only doesn't block it, so each reason
+# names what keeps it from running in EMA's use of tofu. A new package, or one that is gone, fails the build.
+# Format: <package path> <one-line reason>.
+# The build fails when TOFU_VERSION in Dockerfile.fips differs from the Reviewed line below: on a bump, recheck
+# every reason and the crypto modules named in Dockerfile.fips's crypto step, then update that line.
+#
+# How EMA runs tofu: plan, apply, import and destroy only, never init, so tofu installs no provider or module and
+# uses no remote backend (with a backend or module block, plan and apply stop until init runs). The provider comes
+# from .terraformrc dev_overrides.
+# The config isn't EMA's: EMA writes the HCL from Event Portal's command to disk as is and doesn't check it. Reasons
+# that say "Event Portal's config has no ..." rest on what Event Portal generates (one solacebroker provider, no
+# provisioner, connection or encryption block, no function calls), not on anything EMA enforces. Until EMA checks the
+# config, nothing at run time stops a config with those from running this code in the FIPS image.
+# EMA passes tofu only TF_VAR_ variables from the command and sets no TF_ENCRYPTION, but tofu inherits the pod's
+# environment, so a customer who sets TF_ENCRYPTION in the pod turns state encryption on (pbkdf2, KMS key providers)
+# without any change in EMA.
+
+# Reviewed for OpenTofu v1.13.10
+
+# Provider install: checks the OpenPGP signature of a downloaded provider. EMA uses dev_overrides and never runs init.
+github.com/ProtonMail/go-crypto/bitcurves Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/brainpool Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/eax Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/internal/byteutil Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/ocb Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/openpgp Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/openpgp/aes/keywrap Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/openpgp/armor Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/openpgp/ecdh Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/openpgp/ecdsa Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/openpgp/ed25519 Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/openpgp/ed448 Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/openpgp/eddsa Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/openpgp/elgamal Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/openpgp/errors Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/openpgp/internal/algorithm Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/openpgp/internal/ecc Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/openpgp/internal/encoding Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/openpgp/packet Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/openpgp/s2k Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/openpgp/x25519 Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+github.com/ProtonMail/go-crypto/openpgp/x448 Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+golang.org/x/crypto/argon2 Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+golang.org/x/crypto/blake2b Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+golang.org/x/crypto/cast5 Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+golang.org/x/crypto/sha3 Provider install (OpenPGP signature check); EMA uses dev_overrides, never init
+# Cloudflare's curves for ProtonMail's openpgp; no "crypto" in the path, matched by name in Dockerfile.fips.
+github.com/cloudflare/circl/dh/x25519 Provider install (OpenPGP X25519/X448/Ed25519/Ed448 for ProtonMail's openpgp); EMA uses dev_overrides, never init
+github.com/cloudflare/circl/dh/x448 Provider install (OpenPGP X25519/X448/Ed25519/Ed448 for ProtonMail's openpgp); EMA uses dev_overrides, never init
+github.com/cloudflare/circl/ecc/goldilocks Provider install (OpenPGP X25519/X448/Ed25519/Ed448 for ProtonMail's openpgp); EMA uses dev_overrides, never init
+github.com/cloudflare/circl/internal/conv Provider install (OpenPGP X25519/X448/Ed25519/Ed448 for ProtonMail's openpgp); EMA uses dev_overrides, never init
+github.com/cloudflare/circl/internal/sha3 Provider install (OpenPGP X25519/X448/Ed25519/Ed448 for ProtonMail's openpgp); EMA uses dev_overrides, never init
+github.com/cloudflare/circl/math Provider install (OpenPGP X25519/X448/Ed25519/Ed448 for ProtonMail's openpgp); EMA uses dev_overrides, never init
+github.com/cloudflare/circl/math/fp25519 Provider install (OpenPGP X25519/X448/Ed25519/Ed448 for ProtonMail's openpgp); EMA uses dev_overrides, never init
+github.com/cloudflare/circl/math/fp448 Provider install (OpenPGP X25519/X448/Ed25519/Ed448 for ProtonMail's openpgp); EMA uses dev_overrides, never init
+github.com/cloudflare/circl/math/mlsbset Provider install (OpenPGP X25519/X448/Ed25519/Ed448 for ProtonMail's openpgp); EMA uses dev_overrides, never init
+github.com/cloudflare/circl/sign Provider install (OpenPGP X25519/X448/Ed25519/Ed448 for ProtonMail's openpgp); EMA uses dev_overrides, never init
+github.com/cloudflare/circl/sign/ed25519 Provider install (OpenPGP X25519/X448/Ed25519/Ed448 for ProtonMail's openpgp); EMA uses dev_overrides, never init
+github.com/cloudflare/circl/sign/ed448 Provider install (OpenPGP X25519/X448/Ed25519/Ed448 for ProtonMail's openpgp); EMA uses dev_overrides, never init
+
+# SSH: provisioner connections, and the rsadecrypt function (parses the key with x/crypto/ssh).
+golang.org/x/crypto/curve25519 SSH provisioner connections and rsadecrypt(); Event Portal's config has no provisioner and calls no functions
+golang.org/x/crypto/ssh SSH provisioner connections and rsadecrypt(); Event Portal's config has no provisioner and calls no functions
+golang.org/x/crypto/ssh/agent SSH provisioner connections; Event Portal's config has no provisioner or connection block
+golang.org/x/crypto/ssh/internal/bcrypt_pbkdf SSH provisioner connections and rsadecrypt(); Event Portal's config has no provisioner and calls no functions
+golang.org/x/crypto/ssh/knownhosts SSH provisioner connections; Event Portal's config has no provisioner or connection block
+golang.org/x/crypto/blowfish SSH keys (bcrypt_pbkdf) and bcrypt(); Event Portal's config has no provisioner and calls no functions
+
+# Password hashing: the bcrypt() function, and template functions of the CLI's help text (sprig, via mitchellh/cli).
+golang.org/x/crypto/bcrypt The bcrypt() function and CLI help templates; Event Portal's config calls no functions, EMA runs no help
+golang.org/x/crypto/scrypt CLI help templates (sprig derivePassword); EMA runs no help command
+
+# State encryption: the pbkdf2 key provider. Event Portal's config has no encryption block and EMA sets no TF_ENCRYPTION.
+golang.org/x/crypto/pbkdf2 State encryption key provider; Event Portal's config has no encryption block, EMA sets no TF_ENCRYPTION
+
+# Remote state backends, which need init (EMA never runs it), and state encryption key providers.
+github.com/aws/aws-sdk-go-v2/internal/v4a/internal/crypto S3 backend and AWS KMS key provider (SigV4A signing); the backend needs init, which EMA never runs; Event Portal's config has no encryption block
+golang.org/x/crypto/pkcs12 Azure backend and Azure Key Vault key provider client-certificate login; the backend needs init, which EMA never runs; Event Portal's config has no encryption block
+golang.org/x/crypto/pkcs12/internal/rc2 Azure backend and Azure Key Vault key provider client-certificate login; the backend needs init, which EMA never runs; Event Portal's config has no encryption block
+github.com/spiffe/go-spiffe/v2/internal/cryptoutil GCS backend (Google gRPC xDS); the backend needs init, which EMA never runs
+golang.org/x/crypto/chacha20poly1305 GCS backend and GCP KMS key provider (Google S2A); the backend needs init, which EMA never runs; Event Portal's config has no encryption block
+golang.org/x/crypto/hkdf GCS backend and GCP KMS key provider (Google S2A); the backend needs init, which EMA never runs; Event Portal's config has no encryption block
+# Google S2A's record layer and JOSE key wrapping; no "crypto" in the path, matched by name in Dockerfile.fips.
+github.com/google/s2a-go/internal/record Google Cloud client connections (Google S2A) for the GCS backend, GCP KMS key provider and GCS downloads; the backend and downloads need init, which EMA never runs; Event Portal's config has no encryption block
+github.com/google/s2a-go/internal/record/internal/aeadcrypter Google Cloud client connections (Google S2A) for the GCS backend, GCP KMS key provider and GCS downloads; the backend and downloads need init, which EMA never runs; Event Portal's config has no encryption block
+github.com/google/s2a-go/internal/record/internal/halfconn Google Cloud client connections (Google S2A) for the GCS backend, GCP KMS key provider and GCS downloads; the backend and downloads need init, which EMA never runs; Event Portal's config has no encryption block
+github.com/go-jose/go-jose/v4/cipher JOSE key wrapping for the OpenBao key provider (state encryption) and GCS auth (SPIFFE bundles); the backend needs init, which EMA never runs; Event Portal's config has no encryption block, EMA sets no TF_ENCRYPTION
+
+# Shared helpers of the packages above; each user is listed.
+golang.org/x/crypto/chacha20 Used by SSH and Google S2A only (see above); Event Portal's config has no provisioner or encryption block, and backends need init, which EMA never runs
+golang.org/x/crypto/internal/poly1305 Used by SSH and Google S2A only (see above); Event Portal's config has no provisioner or encryption block, and backends need init, which EMA never runs
+golang.org/x/crypto/internal/alias Helper of chacha20 and poly1305 (see above); no crypto of its own
+golang.org/x/crypto/cryptobyte ASN.1 parsing for Google S2A and ProtonMail's curves (see above); no crypto of its own
+golang.org/x/crypto/cryptobyte/asn1 ASN.1 constants for cryptobyte (see above); no crypto of its own

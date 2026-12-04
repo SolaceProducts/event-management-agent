@@ -3,7 +3,9 @@
 # - base image: UBI 9 with Red Hat OpenJDK 25, which uses the operating system's FIPS crypto in FIPS mode
 # - OpenTofu: built here from its release tag with the Go FIPS 140-3 module (GOFIPS140)
 # - Solace provider: the provider's FIPS build, downloaded from its GitHub release
-# The build fails unless both Go binaries carry exactly the Go FIPS module and Go version set below.
+# The build fails unless both Go binaries carry exactly the Go FIPS module and Go version set below, and unless every
+# known vulnerability and every OpenTofu crypto package the check below finds is on an allowlist in fips/. That check
+# finds crypto by package path, so crypto in a module it doesn't name can still get in (see the crypto step).
 
 # Red Hat build tag (version-release), so the JDK and OS packages change only by PR. Java 25.0.5.1+2.
 ARG BASE_IMAGE=registry.access.redhat.com/ubi9/openjdk-25-runtime:1.24-5.1795165358
@@ -13,10 +15,9 @@ ARG GO_IMAGE=golang:1.27.4
 ARG GO_VERSION=go1.27.4
 ARG GOFIPS140=v1.0.0-c2097c7c
 ARG GOVULNCHECK_VERSION=v1.10.0
-# report: print govulncheck findings and continue; fail: stop the build on any finding
-ARG GOVULNCHECK_MODE=report
 
-# OpenTofu release tag and the commit it must point to. Bump both together.
+# OpenTofu release tag and the commit it must point to. Bump both together. The build then fails until both allowlists
+# in fips/ are rechecked for the new tag and their Reviewed line is updated.
 ARG TOFU_VERSION=1.13.10
 ARG TOFU_COMMIT=4dcfb2efaaf7d3e95a92d1c10b7fd000e82bc51f
 
@@ -32,7 +33,6 @@ ARG TARGETARCH=amd64
 ARG GO_VERSION
 ARG GOFIPS140
 ARG GOVULNCHECK_VERSION
-ARG GOVULNCHECK_MODE
 ARG TOFU_VERSION
 ARG TOFU_COMMIT
 ARG SOLACE_PROVIDER_VERSION
@@ -84,24 +84,59 @@ RUN for b in /out/bin/*; do \
     done && \
     go version -m /out/bin/* > /out/buildinfo-gofips.txt
 
-# Known Go vulnerabilities in both binaries. GOVULNCHECK_MODE=fail stops the build on any finding.
+# govulncheck for the build machine (it reads the cross-compiled binaries, it doesn't run them)
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     GOOS= GOARCH= go install golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}
-# govulncheck exits 0 with no findings and 3 with findings; anything else means the scan didn't run, which always fails
+
+# The allowlists and their checker (fips/check-allowlist.py). Copied late, so editing a list reruns only the checks.
+COPY fips/ /src/fips/
+
+# The checker's own tests, so a broken checker can't let the checks below pass. Their output is prefixed with "test| ",
+# so the job summary doesn't take the tests' sample findings for real ones.
+RUN out="$(python3 -m unittest discover -s /src/fips -p 'test_*.py' 2>&1)"; rc=$?; \
+    printf '%s\n' "$out" | sed 's/^/test| /'; \
+    [ "$rc" = 0 ] || { echo "FAIL: the allowlist checker's own tests failed, see the test| lines" >&2; exit 1; }
+
+# Crypto outside the Go standard library in OpenTofu, by path: "crypto" anywhere in the path (the provider's FIPS build
+# check uses the same rule), plus crypto modules found in OpenTofu v1.13.10 without "crypto" in their path. Crypto in
+# any other module isn't caught. It doesn't go through the Go FIPS module, so each package must be on
+# fips/opentofu-crypto-allowlist.txt with a reason.
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    set -e; \
+    cd tofu; \
+    go list -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}' ./cmd/tofu > /tmp/tofu-deps.txt; \
+    grep -E 'crypto|^github\.com/cloudflare/circl(/|$)|^github\.com/google/s2a-go/internal/record(/|$)|^github\.com/go-jose/go-jose/v4/cipher$' \
+      /tmp/tofu-deps.txt > /out/opentofu-crypto-deps.txt || true; \
+    python3 /src/fips/check-allowlist.py crypto-deps /src/fips/opentofu-crypto-allowlist.txt /out/opentofu-crypto-deps.txt
+
+# Known Go vulnerabilities in both binaries. Go standard-library findings always fail (bump Go); third-party findings
+# fail unless fips/govulncheck-allowlist.txt has them, per module, with a reason, and an entry that matches no finding
+# fails too. In JSON mode govulncheck exits 0 even with findings, so any other exit code means the scan didn't run,
+# which always fails.
+# The scan downloads the vulnerability database, which changes without a PR, so it must not come from the build cache:
+# a new VULN_SCAN_ID reruns this step only. The workflow passes its run ID; for a fresh scan in a local build, pass
+# --build-arg VULN_SCAN_ID=$(date +%s). The report shows the database date.
+ARG VULN_SCAN_ID=local
 RUN set -e; \
-    findings=0; \
-    : > /out/govulncheck.txt; \
+    echo "vulnerability scan ${VULN_SCAN_ID}"; \
+    scans=""; \
     for b in /out/bin/*; do \
-      echo "== $(basename "$b")" >> /out/govulncheck.txt; \
-      rc=0; govulncheck -mode=binary "$b" >> /out/govulncheck.txt 2>&1 || rc=$?; \
-      case "$rc" in \
-        0) ;; \
-        3) findings=1 ;; \
-        *) cat /out/govulncheck.txt; echo "FAIL: govulncheck did not run on $b (exit $rc)" >&2; exit 1 ;; \
-      esac; \
+      # allowlist label: the file name without _v<version>, so tofu or terraform-provider-solacebroker
+      name="$(basename "$b")"; name="${name%%_v*}"; \
+      govulncheck -mode=binary -format json "$b" > "/tmp/govulncheck-$name.json" || \
+        { echo "FAIL: govulncheck did not run on $b" >&2; exit 1; }; \
+      scans="$scans $name=/tmp/govulncheck-$name.json"; \
     done; \
+    # one call for all binaries, so an allowlist label that matches no binary fails
+    failed=0; \
+    python3 /src/fips/check-allowlist.py govulncheck /src/fips/govulncheck-allowlist.txt $scans > /out/govulncheck.txt || failed=1; \
     cat /out/govulncheck.txt; \
-    if [ "$findings" = 1 ] && [ "${GOVULNCHECK_MODE}" = "fail" ]; then echo "FAIL: govulncheck findings" >&2; exit 1; fi
+    [ "$failed" = 0 ] || { echo "FAIL: govulncheck check, see above" >&2; exit 1; }
+
+# The allowlist reasons hold for one OpenTofu version: fail until both lists are rechecked for TOFU_VERSION. Last, so
+# a bump that passes the checks above still fails here; a bump that fails one of them stops there first.
+RUN python3 /src/fips/check-allowlist.py opentofu-version "${TOFU_VERSION}" \
+      /src/fips/govulncheck-allowlist.txt /src/fips/opentofu-crypto-allowlist.txt
 
 FROM ${BASE_IMAGE}
 
@@ -139,8 +174,8 @@ ENV PATH=$PATH:/opt/ema/terraform
 # the provider under its release name (.terraformrc dev_overrides finds terraform-provider-solacebroker*)
 ARG SOLACE_PROVIDER_VERSION
 COPY --from=gofips /out/bin/terraform-provider-solacebroker_v${SOLACE_PROVIDER_VERSION} /opt/ema/terraform/
-# build info, govulncheck output and licences of both Go binaries
-COPY --from=gofips /out/buildinfo-gofips.txt /out/govulncheck.txt /opt/ema/fips/
+# build info, govulncheck and crypto-deps results, and licences of both Go binaries
+COPY --from=gofips /out/buildinfo-gofips.txt /out/govulncheck.txt /out/opentofu-crypto-deps.txt /opt/ema/fips/
 COPY --from=gofips /out/licenses /opt/ema/fips/licenses
 
 ARG GITHASH
