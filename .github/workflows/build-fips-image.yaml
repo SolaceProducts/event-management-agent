@@ -73,17 +73,8 @@ jobs:
             --build-arg VULN_SCAN_ID="$VULN_SCAN_ID" \
             2>&1 | tee "$RUNNER_TEMP/fips-build.log"
       - name: Check Image
-        run: |
-          docker run --rm --entrypoint sh "$IMAGE" -c 'java -version && ls -l /opt/ema/terraform /opt/ema/fips'
-          # GODEBUG=fips140=only: any crypto outside the Go FIPS module fails. Start OpenTofu, then the provider
-          # (through .terraformrc dev_overrides) by reading its schema.
-          docker run --rm --entrypoint sh -e GODEBUG=fips140=only "$IMAGE" -c '
-            set -e
-            tofu version
-            cd "$(mktemp -d)"
-            printf "terraform {\n  required_providers {\n    solacebroker = { source = \"registry.terraform.io/solaceproducts/solacebroker\" }\n  }\n}\n" > main.tf
-            tofu providers schema -json > /dev/null
-            echo "provider started"'
+        working-directory: service/application/docker
+        run: ./check-fips-image.sh "$IMAGE"
       - name: check-payload
         id: check_payload
         working-directory: service/application/docker

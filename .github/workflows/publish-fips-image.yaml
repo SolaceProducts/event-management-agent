@@ -1,0 +1,231 @@
+name: Publish FIPS Image
+# Builds the FIPS image (service/application/docker/Dockerfile.fips) from a released jar, checks it, scans it in
+# Prisma and pushes it to ECR as event-management-agent-fips:<version>.
+# Called by release.yaml on every release. Run it by hand to publish the FIPS image for a version that is already
+# released (for example after this job failed in the release run): the regular release is never touched.
+# Unlike the regular image, which release.yaml retags from ECR :main, the FIPS image is built here, from the jar that
+# the release published to GitHub Packages.
+on:
+  workflow_call:
+    inputs:
+      releaseVersion:
+        description: "Released version, X.Y.Z"
+        type: string
+        required: true
+      dry_run:
+        description: "Build and check the image from the current commit's jar; no scan, no push"
+        type: boolean
+        default: false
+      prisma_scan:
+        description: "Scan in Prisma and gate on Guardian before the push"
+        type: boolean
+        default: true
+  workflow_dispatch:
+    inputs:
+      releaseVersion:
+        description: "Released version, X.Y.Z (tag vX.Y.Z and its jar must exist)"
+        required: true
+        default: "A.B.C"
+      prisma_scan:
+        description: "Scan in Prisma and gate on Guardian before the push. Turn off only when the Guardian product is not set up yet."
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  packages: read             # download the released jar from GitHub Packages
+  id-token: write            # OIDC token for the Guardian upload
+  checks: write              # Prisma check run
+  statuses: write            # Prisma commit status
+
+jobs:
+  publish_fips_image:
+    name: Publish FIPS Image
+    runs-on: ubuntu-latest
+    environment: prod          # EMA_AWS_* are prod-only secrets
+    timeout-minutes: 45
+    # One publish of a given version at a time, whether called by release.yaml or run by hand; never cancel one
+    # that is pushing. On the job, not the workflow, so it also applies when release.yaml calls this file.
+    concurrency:
+      group: publish-fips-image-${{ inputs.releaseVersion }}
+      cancel-in-progress: false
+    env:
+      VERSION: ${{ inputs.releaseVersion }}
+      DRY_RUN: ${{ inputs.dry_run == true }}
+      REPO: ${{ github.event.repository.name }}-fips
+    steps:
+      - name: Validate releaseVersion
+        run: |
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::releaseVersion='$VERSION' is not a clean X.Y.Z version."
+            exit 1
+          fi
+
+      # A real run builds from the release tag; a dry run has no tag, so it builds the current commit.
+      - uses: actions/checkout@f43a0e5ff2bd294095638e18286ca9a3d1956744 # v3.6.0
+        with:
+          ref: ${{ inputs.dry_run == true && github.sha || format('v{0}', inputs.releaseVersion) }}
+          lfs: true
+
+      - name: Set up JDK 25
+        if: env.DRY_RUN == 'true'
+        uses: actions/setup-java@17f84c3641ba7b8f6deff6309fc4c864478f5d62 # v3.14.1
+        with:
+          java-version: 25
+          distribution: 'temurin'
+          cache: 'maven'
+      - name: Build Jar (dry run)
+        if: env.DRY_RUN == 'true'
+        run: |
+          mvn -B install -Dmaven.test.skip=true -Dcheckstyle.skip -Dpmd.skip -Dcpd.skip -Dfindbugs.skip -Dspotbugs.skip \
+            --file service/pom.xml
+          JAR_VERSION=$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout --file service/application/pom.xml)
+          cp "service/application/target/event-management-agent-${JAR_VERSION}.jar" service/application/docker/
+          echo "JAR_FILE=event-management-agent-${JAR_VERSION}.jar" >> "$GITHUB_ENV"
+          echo "IMAGE=$REPO:dry-run" >> "$GITHUB_ENV"
+
+      # The same jar the release attached to the GitHub Release, so both images carry the released code.
+      - name: Download release jar from GitHub Packages
+        if: env.DRY_RUN != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          JAR_FILE="event-management-agent-$VERSION.jar"
+          curl -sSfL -u "${{ github.actor }}:$GH_TOKEN" \
+            "https://maven.pkg.github.com/SolaceProducts/event-management-agent/com/solace/maas/event-management-agent/$VERSION/$JAR_FILE" \
+            -o "service/application/docker/$JAR_FILE"
+          ls -la "service/application/docker/$JAR_FILE"
+          echo "JAR_FILE=$JAR_FILE" >> "$GITHUB_ENV"
+
+      - name: Configure AWS credentials
+        if: env.DRY_RUN != 'true'
+        uses: aws-actions/configure-aws-credentials@5fd3084fc36e372ff1fff382a39b10d03659f355 # v2.2.0
+        with:
+          aws-access-key-id: ${{ secrets.EMA_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.EMA_AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.EMA_AWS_DEFAULT_REGION }}
+      - name: Login to Amazon ECR
+        if: env.DRY_RUN != 'true'
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@2f9f10ea3fa2eed41ac443fee8bfbd059af2d0a4 # v1.6.0
+
+      # A published tag is never replaced: the build isn't reproducible, so a second push would give the same
+      # version a new digest after it may already have been copied to GCR, Docker Hub or the Home Cloud registry.
+      - name: Refuse to overwrite a published tag
+        if: env.DRY_RUN != 'true'
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          AWS_REGION: ${{ secrets.EMA_AWS_DEFAULT_REGION }}
+        # Only "image not found" lets the run go on. Any other error fails here, before the 30-minute build, so an
+        # AWS hiccup can never skip this guard.
+        run: |
+          if err=$(aws ecr describe-images --repository-name "$REPO" --image-ids imageTag="$VERSION" \
+                     --region "$AWS_REGION" 2>&1 > /dev/null); then
+            echo "::error::ECR '$REPO:$VERSION' already exists. Nothing to do; a published tag is not replaced."
+            exit 1
+          fi
+          case "$err" in
+            *ImageNotFoundException*) ;;
+            *RepositoryNotFoundException*)
+              echo "::error::ECR repository '$REPO' does not exist. It is created once, outside this workflow (DATAGO-164343)."
+              exit 1 ;;
+            *)
+              echo "::error::Could not check ECR for '$REPO:$VERSION': $err"
+              exit 1 ;;
+          esac
+          echo "IMAGE=$REGISTRY/$REPO:$VERSION" >> "$GITHUB_ENV"
+
+      - name: Build FIPS Image
+        id: build
+        working-directory: service/application/docker
+        env:
+          GITBRANCH: ${{ inputs.dry_run == true && github.ref_name || format('v{0}', inputs.releaseVersion) }}
+          # new on every run and rerun, so the vulnerability scan never comes from a build cache
+          VULN_SCAN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -o pipefail
+          docker build . -f Dockerfile.fips -t "$IMAGE" --platform linux/amd64 --progress=plain \
+            --build-arg JAR_FILE="$JAR_FILE" \
+            --build-arg GITHASH="$(git rev-parse HEAD)" \
+            --build-arg GITBRANCH="$GITBRANCH" \
+            --build-arg BUILD_TIMESTAMP="$(date -u)" \
+            --build-arg VULN_SCAN_ID="$VULN_SCAN_ID" \
+            2>&1 | tee "$RUNNER_TEMP/fips-build.log"
+          echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Check Image
+        working-directory: service/application/docker
+        run: ./check-fips-image.sh "$IMAGE"
+
+      # Scans the local image before anything is pushed, so a blocked image never gets the version tag.
+      # Guardian product = the image repo, event-management-agent-fips (DATAGO-165024).
+      - name: Prisma Scan
+        if: env.DRY_RUN != 'true' && inputs.prisma_scan
+        uses: SolaceDev/solace-public-workflows/prisma-cloud-scan@668d31d070ebdbbb5d6f2bdd13d406697055ae3c # main
+        with:
+          image_registry: ${{ steps.login-ecr.outputs.registry }}
+          image_repo: ${{ env.REPO }}
+          image_tag: ${{ env.VERSION }}
+          skip_image_pull: "true"
+          pcc_console_url: ${{ secrets.PRISMACLOUD_CONSOLE_URL }}
+          pcc_user: ${{ secrets.PRISMA_ACCESS_KEY }}
+          pcc_pass: ${{ secrets.PRISMA_ACCESS_KEY_SECRET }}
+          twistcli_publish: "true"
+          guardian_url: ${{ secrets.GUARDIAN_API_URL }}
+          guardian_key: ${{ secrets.GUARDIAN_API_TOKEN || secrets.GUARDIAN_API_KEY }}
+          guardian_product_full_version: ${{ steps.build.outputs.commit_sha }}
+      - name: Synchronize Guardian DB
+        if: env.DRY_RUN != 'true' && inputs.prisma_scan
+        uses: SolaceDev/solace-public-workflows/guardian-db-sync@668d31d070ebdbbb5d6f2bdd13d406697055ae3c # main
+        with:
+          guardian-url: ${{ secrets.GUARDIAN_API_URL }}
+          guardian-key: ${{ secrets.GUARDIAN_API_TOKEN || secrets.GUARDIAN_API_KEY }}
+          product-name: ${{ env.REPO }}
+          product-full-version: ${{ steps.build.outputs.commit_sha }}
+          unifiers: "prisma"
+          upload-logs: "true"
+      - name: Guardian vulnerability gate
+        if: env.DRY_RUN != 'true' && inputs.prisma_scan
+        uses: SolaceDev/solace-public-workflows/guardian-vulnerability-gate@d5f7fde8d5a1b5c382afd44d6fcadaaee936d80d # main
+        with:
+          guardian-url: ${{ secrets.GUARDIAN_API_URL }}
+          guardian-key: ${{ secrets.GUARDIAN_API_TOKEN || secrets.GUARDIAN_API_KEY }}
+          product-name: ${{ env.REPO }}
+          fail-on-blocked: "true"
+
+      - name: Push to ECR
+        id: push
+        if: env.DRY_RUN != 'true'
+        env:
+          AWS_REGION: ${{ secrets.EMA_AWS_DEFAULT_REGION }}
+        run: |
+          docker push "$IMAGE"
+          # The digest to copy from, e.g. to gcr.io with `docker buildx imagetools create` (release runbook)
+          DIGEST=$(aws ecr describe-images --repository-name "$REPO" --image-ids imageTag="$VERSION" \
+            --region "$AWS_REGION" --query 'imageDetails[0].imageDigest' --output text)
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+
+      - name: Summary
+        if: always()
+        env:
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+          PUSH_OUTCOME: ${{ steps.push.outcome || 'skipped' }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+          PRISMA_SCAN: ${{ inputs.prisma_scan }}
+        run: |
+          # the FIPS checks' own lines from the build log, as in build-fips-image.yaml
+          checks=$(sed -E 's/^#[0-9]+ [0-9.]+ //' "$RUNNER_TEMP/fips-build.log" 2>/dev/null |
+            grep -E '^(== |GO-[0-9]+-[0-9]+ |    (allowed|FAIL)|NOTE: |FAIL: |test\| ((FAIL|ERROR): \S+ \(|FAILED \())' || true)
+          {
+            echo "### FIPS image $REPO:$VERSION"
+            if [[ "$DRY_RUN" == "true" ]]; then
+              echo "Dry run: built and checked from the current commit; not scanned, not pushed."
+            else
+              echo "- Build: \`$BUILD_OUTCOME\`"
+              echo "- Prisma scan and Guardian gate: \`$([[ "$PRISMA_SCAN" == "true" ]] && echo on || echo "OFF (prisma_scan=false)")\`"
+              echo "- Push to ECR: \`$PUSH_OUTCOME\`${DIGEST:+, digest \`$DIGEST\`}"
+            fi
+            echo '```'
+            echo "${checks:-(no FIPS check output)}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

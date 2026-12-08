@@ -186,6 +186,20 @@ jobs:
           export sha=${{ github.sha }}
           ./.github/workflows/release_scripts/update_release_manifest.sh
 
+  publish_fips:
+    name: Publish FIPS Image
+    needs: maven_release
+    # Every release ships event-management-agent-fips:<version> next to the regular image. Its own job, so a
+    # failure here leaves the regular release in place (the run turns red); re-run it on its own with
+    # publish-fips-image.yaml's workflow_dispatch for the same version. On a dry run it builds and checks the
+    # image from the current commit and pushes nothing.
+    if: ${{ needs.maven_release.result == 'success' }}
+    uses: ./.github/workflows/publish-fips-image.yaml
+    with:
+      releaseVersion: ${{ github.event.inputs.releaseVersion }}
+      dry_run: ${{ inputs.dry_run }}
+    secrets: inherit
+
   dry-run-summary:
     name: Dry Run Summary
     needs: [release_readiness, maven_release]
@@ -235,5 +249,6 @@ jobs:
             echo "1. **Create GitHub Release** \`$TAG\` with generated changelog + JAR artifact"
             echo "2. **ECR retag** \`$REPO_NAME:main\` → \`$REPO_NAME:$VERSION\`"
             echo "3. **Update Release Manifest DB** with squad=event-portal, version=$VERSION, sha=${{ github.sha }}"
+            echo "4. **FIPS image**: build from the released jar, Prisma scan + Guardian gate, push \`$REPO_NAME-fips:$VERSION\` to ECR (on this dry run, the Publish FIPS Image job builds and checks it from this commit: see that job's result)"
           } >> "$GITHUB_STEP_SUMMARY"
           echo "::warning::DRY RUN — publish job skipped. See workflow run summary for details."
