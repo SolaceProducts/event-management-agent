@@ -1,7 +1,6 @@
 name: Build FIPS Image
 # Builds the FIPS image (service/application/docker/Dockerfile.fips) and checks that it starts.
-# Build only: nothing is pushed. The FIPS checks run inside the image build (see Dockerfile.fips), then Red Hat's
-# check-payload scans the built image.
+# Build only: nothing is pushed. The FIPS checks run inside the image build (see Dockerfile.fips).
 # PRs run it only when they touch the image; main and the daily run check everything, because the vulnerability
 # database changes without a PR. A failed scheduled run notifies whoever last edited the cron line.
 on:
@@ -34,9 +33,6 @@ jobs:
     timeout-minutes: 30
     env:
       IMAGE: event-management-agent-fips:ci
-      # Red Hat's FIPS scanner (ADR 0040 in maas-hosted-fleet), built from the release tag's commit: it publishes no
-      # binaries. Move the pin on purpose: a newer release can fail an image that passed. 0.4.2 or later is needed for
-      # the base image's RHEL 9.9.
       CHECK_PAYLOAD_VERSION: 0.4.3
       CHECK_PAYLOAD_COMMIT: 627fa8313853b7bf1a0ad1dc5af2f10a13b48b55
     steps:
@@ -91,16 +87,13 @@ jobs:
         id: check_payload
         working-directory: service/application/docker
         run: |
-          # Build the tool with Dockerfile.fips's Go image and run it in its base image, which has the tar and rpm it
-          # needs. No pins of its own beyond CHECK_PAYLOAD_*.
           go_image=$(sed -n 's/^ARG GO_IMAGE=//p' Dockerfile.fips)
           base_image=$(sed -n 's/^ARG BASE_IMAGE=//p' Dockerfile.fips)
           mkdir -p "$RUNNER_TEMP/check-payload"
           docker run --rm -v "$RUNNER_TEMP/check-payload:/out" -e GOBIN=/out -e CGO_ENABLED=0 "$go_image" \
             go install -ldflags "-X main.Commit=${CHECK_PAYLOAD_VERSION}" \
             "github.com/openshift/check-payload@${CHECK_PAYLOAD_COMMIT}"
-          # Scan the image's files with the release's built-in configuration. Not under /rootfs: that configuration
-          # skips it, and the scan would pass without looking at anything.
+          # not under /rootfs: the built-in configuration skips it, so the scan would pass without checking anything
           docker export -o "$RUNNER_TEMP/check-payload/image.tar" "$(docker create "$IMAGE")"
           docker run --rm --user 0 --entrypoint sh -v "$RUNNER_TEMP/check-payload:/cp" "$base_image" -c '
             mkdir /image && tar -x -f /cp/image.tar -C /image &&
