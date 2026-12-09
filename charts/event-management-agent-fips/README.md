@@ -74,13 +74,24 @@ sempPasswords:
 #   <label of your FIPS nodes>: "<value>"
 ```
 
+Get the chart from the EMA release on GitHub, with the same version as the image. It is in the release's source code, in `charts/event-management-agent-fips/`:
+
+```sh
+VERSION=1.9.13
+curl -fsSLO https://github.com/SolaceProducts/event-management-agent/archive/refs/tags/v$VERSION.tar.gz
+tar xzf v$VERSION.tar.gz
+CHART=./event-management-agent-$VERSION/charts/event-management-agent-fips
+```
+
+Without internet access on the install host, download the file on another machine and copy it over. You can also download "Source code" from the [release page](https://github.com/SolaceProducts/event-management-agent/releases), or clone the repository at the tag (`git clone --depth 1 --branch v$VERSION https://github.com/SolaceProducts/event-management-agent.git`).
+
 Then install it:
 
 ```sh
-helm install ema <chart> --namespace ema -f ema-values.yaml
+helm install ema "$CHART" --namespace ema -f ema-values.yaml
 ```
 
-`<chart>` is the chart's location. That's either the OCI reference from the EMA release notes, or `./charts/event-management-agent-fips` in a clone of this repository. The release name (`ema` here) is also the name of the Deployment.
+The release name (`ema` here) is also the name of the Deployment.
 
 Don't set `JAVA_OPTS`, a `command:` or any FIPS flags. The image already has them.
 
@@ -129,7 +140,7 @@ The chart always runs one pod and replaces it with `Recreate`: two pods of the s
 
 ## Upgrades and changes
 
-- **New EMA version:** change `image.tag` and run `helm upgrade ema <chart> -n ema -f ema-values.yaml`. The old pod stops before the new one starts.
+- **New EMA version:** get the chart of the new version (step 4), change `image.tag` and run `helm upgrade ema "$CHART" -n ema -f ema-values.yaml`. The old pod stops before the new one starts.
 - **CA change:** update the `ema-ca` Secret, then `kubectl -n ema rollout restart deployment/ema`.
 - **New managed event broker:** download the new connection file from Event Portal and update `ema-config`. Add the event broker's SEMP password to `ema-semp` and its name to `sempPasswords.brokers`, then `helm upgrade`. If only Secrets changed, restart the pod instead.
 - **Moving from a regular EMA to FIPS EMA:** don't carry over the old trust settings (`SSL_CERT_FILE`, a trust store in `JAVA_OPTS`, `CUSTOM_CA_CERTS_PRESENT`). If they stay, config push can keep using the old trust file while scans use the new bundle.
