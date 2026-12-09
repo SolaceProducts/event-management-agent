@@ -54,11 +54,21 @@ jobs:
           fi
 
       - name: Configure AWS credentials
+        if: inputs.image == 'event-management-agent'
         uses: aws-actions/configure-aws-credentials@5fd3084fc36e372ff1fff382a39b10d03659f355  # v2.2.0
         with:
           aws-access-key-id: ${{ secrets.EMA_AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.EMA_AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ secrets.EMA_AWS_DEFAULT_REGION }}
+      # The FIPS image uses no stored AWS keys: the same role as publish-fips-image.yaml, through GitHub OIDC
+      # (SolaceDev/maas-pipeline-federation; push and pull on event-management-agent-fips only).
+      - name: Configure AWS credentials (FIPS image)
+        if: inputs.image == 'event-management-agent-fips'
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: arn:aws:iam::868978040651:role/pipeline/solaceproducts-event-management-agent-fips
+          role-session-name: gha-${{ github.repository_id }}-${{ github.run_id }}-${{ github.run_attempt }}
+          aws-region: us-east-1
 
       - name: Login to Amazon ECR
         id: login-ecr
@@ -67,18 +77,17 @@ jobs:
       # Fail early with a clear message if the version isn't in ECR yet — usually
       # means the Release workflow hasn't published it (a raw docker pull failure
       # here would be cryptic).
+      # batch-get-image, not describe-images: the FIPS image's role may only push and pull (ecr:BatchGetImage).
+      # A missing tag is not an error there; it comes back as zero images.
       - name: Verify ECR tag exists
         env:
-          REGION: ${{ secrets.EMA_AWS_DEFAULT_REGION }}
           REPO: ${{ inputs.image }}
           VERSION: ${{ inputs.releaseVersion }}
         run: |
-          if ! aws ecr describe-images \
-               --repository-name "$REPO" \
-               --image-ids imageTag="$VERSION" \
-               --region "$REGION" \
-               > /dev/null 2>&1; then
-            echo "::error::ECR tag '$REPO:$VERSION' not found in region $REGION."
+          found=$(aws ecr batch-get-image --repository-name "$REPO" --image-ids imageTag="$VERSION" \
+                    --query 'length(images)' --output text 2>/dev/null || true)
+          if [[ "$found" != "1" ]]; then
+            echo "::error::ECR tag '$REPO:$VERSION' not found in region $AWS_REGION."
             echo "::error::The Release workflow must create this tag first: its publish job for the regular image, its publish_fips job (or a Publish FIPS Image run) for the FIPS image."
             echo "::error::See: code_bases/ema/deployment/concepts/image-flow.md"
             exit 1

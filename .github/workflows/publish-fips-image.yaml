@@ -43,7 +43,7 @@ jobs:
   publish_fips_image:
     name: Publish FIPS Image
     runs-on: ubuntu-latest
-    environment: prod          # EMA_AWS_* are prod-only secrets
+    environment: prod          # approval gate; the AWS role trusts only this environment on main
     timeout-minutes: 45
     # One publish of a given version at a time, whether called by release.yaml or run by hand; never cancel one
     # that is pushing. On the job, not the workflow, so it also applies when release.yaml calls this file.
@@ -99,13 +99,16 @@ jobs:
           ls -la "service/application/docker/$JAR_FILE"
           echo "JAR_FILE=$JAR_FILE" >> "$GITHUB_ENV"
 
+      # No stored AWS keys: the job's GitHub OIDC token is exchanged for this role, defined in
+      # SolaceDev/maas-pipeline-federation (ECR push on event-management-agent-fips only). The role's trust requires
+      # the session name gha-<repository_id>-*.
       - name: Configure AWS credentials
         if: env.DRY_RUN != 'true'
-        uses: aws-actions/configure-aws-credentials@5fd3084fc36e372ff1fff382a39b10d03659f355 # v2.2.0
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
-          aws-access-key-id: ${{ secrets.EMA_AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.EMA_AWS_SECRET_ACCESS_KEY }}
-          aws-region: ${{ secrets.EMA_AWS_DEFAULT_REGION }}
+          role-to-assume: arn:aws:iam::868978040651:role/pipeline/solaceproducts-event-management-agent-fips
+          role-session-name: gha-${{ github.repository_id }}-${{ github.run_id }}-${{ github.run_attempt }}
+          aws-region: us-east-1
       - name: Login to Amazon ECR
         if: env.DRY_RUN != 'true'
         id: login-ecr
@@ -117,24 +120,29 @@ jobs:
         if: env.DRY_RUN != 'true'
         env:
           REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-          AWS_REGION: ${{ secrets.EMA_AWS_DEFAULT_REGION }}
-        # Only "image not found" lets the run go on. Any other error fails here, before the 30-minute build, so an
-        # AWS hiccup can never skip this guard.
+        # Only "image not found" lets the run go on. Any other answer fails here, before the 30-minute build, so an
+        # AWS hiccup can never skip this guard. batch-get-image, not describe-images: the role may only push and pull
+        # (ecr:BatchGetImage). A missing tag is not an error there; it comes back as a failure with code ImageNotFound.
         run: |
-          if err=$(aws ecr describe-images --repository-name "$REPO" --image-ids imageTag="$VERSION" \
-                     --region "$AWS_REGION" 2>&1 > /dev/null); then
+          if ! out=$(aws ecr batch-get-image --repository-name "$REPO" --image-ids imageTag="$VERSION" \
+                       --query '[length(images), failures[0].failureCode]' --output text 2>&1); then
+            case "$out" in
+              *RepositoryNotFoundException*)
+                echo "::error::ECR repository '$REPO' does not exist. It is created once, outside this workflow (DATAGO-164343)." ;;
+              *)
+                echo "::error::Could not check ECR for '$REPO:$VERSION': $out" ;;
+            esac
+            exit 1
+          fi
+          read -r found failure <<< "$out"
+          if [[ "$found" != "0" ]]; then
             echo "::error::ECR '$REPO:$VERSION' already exists. Nothing to do; a published tag is not replaced."
             exit 1
           fi
-          case "$err" in
-            *ImageNotFoundException*) ;;
-            *RepositoryNotFoundException*)
-              echo "::error::ECR repository '$REPO' does not exist. It is created once, outside this workflow (DATAGO-164343)."
-              exit 1 ;;
-            *)
-              echo "::error::Could not check ECR for '$REPO:$VERSION': $err"
-              exit 1 ;;
-          esac
+          if [[ "$failure" != "ImageNotFound" ]]; then
+            echo "::error::Could not check ECR for '$REPO:$VERSION': $out"
+            exit 1
+          fi
           echo "IMAGE=$REGISTRY/$REPO:$VERSION" >> "$GITHUB_ENV"
 
       - name: Build FIPS Image
