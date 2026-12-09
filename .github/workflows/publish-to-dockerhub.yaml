@@ -79,7 +79,7 @@ jobs:
                --region "$REGION" \
                > /dev/null 2>&1; then
             echo "::error::ECR tag '$REPO:$VERSION' not found in region $REGION."
-            echo "::error::The Release workflow's publish job must run successfully first to create this tag."
+            echo "::error::The Release workflow must create this tag first: its publish job for the regular image, its publish_fips job (or a Publish FIPS Image run) for the FIPS image."
             echo "::error::See: code_bases/ema/deployment/concepts/image-flow.md"
             exit 1
           fi

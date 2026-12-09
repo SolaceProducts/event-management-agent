@@ -23,7 +23,7 @@ on:
   workflow_dispatch:
     inputs:
       releaseVersion:
-        description: "Released version, X.Y.Z (tag vX.Y.Z and its jar must exist)"
+        description: "Released version, X.Y.Z, 1.9.13 or later (tag vX.Y.Z and its jar must exist; older tags have no Dockerfile.fips)"
         required: true
         default: "A.B.C"
       prisma_scan:
@@ -66,6 +66,7 @@ jobs:
         with:
           ref: ${{ inputs.dry_run == true && github.sha || format('v{0}', inputs.releaseVersion) }}
           lfs: true
+          persist-credentials: false
 
       - name: Set up JDK 25
         if: env.DRY_RUN == 'true'
@@ -91,7 +92,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           JAR_FILE="event-management-agent-$VERSION.jar"
-          curl -sSfL -u "${{ github.actor }}:$GH_TOKEN" \
+          curl -sSfL -u "$GITHUB_ACTOR:$GH_TOKEN" \
             "https://maven.pkg.github.com/SolaceProducts/event-management-agent/com/solace/maas/event-management-agent/$VERSION/$JAR_FILE" \
             -o "service/application/docker/$JAR_FILE"
           ls -la "service/application/docker/$JAR_FILE"
