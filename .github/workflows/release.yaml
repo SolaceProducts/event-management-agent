@@ -139,7 +139,7 @@ jobs:
           VERSION: ${{ needs.maven_release.outputs.version }}
         run: |
           mkdir -p service/application/target
-          curl -sSfL -u "${{ github.actor }}:$GH_TOKEN" \
+          curl -sSfL -u "$GITHUB_ACTOR:$GH_TOKEN" \
             "https://maven.pkg.github.com/SolaceProducts/event-management-agent/com/solace/maas/event-management-agent/$VERSION/event-management-agent-$VERSION.jar" \
             -o "service/application/target/event-management-agent-$VERSION.jar"
           ls -la "service/application/target/event-management-agent-$VERSION.jar"
