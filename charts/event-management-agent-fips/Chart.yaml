@@ -2,9 +2,11 @@ apiVersion: v2
 name: event-management-agent-fips
 description: Self-managed FIPS Event Management Agent (EMA) for Event Portal
 type: application
-# Chart version, separate from the EMA version.
+# Chart version, separate from the EMA version. The Release Helm Chart workflow raises the patch number;
+# change the minor or major number in a PR.
 version: 0.1.0
 # The FIPS EMA image tag used when image.tag is empty. The first FIPS image is 1.9.13.
+# The Release Helm Chart workflow sets it from its emaVersion input.
 appVersion: "1.9.13"
 home: https://github.com/SolaceProducts/event-management-agent
 sources:

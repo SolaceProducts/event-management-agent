@@ -1,5 +1,5 @@
 name: Helm Chart
-# Lints the FIPS EMA Helm chart and renders it with the default and the test values. Nothing is published.
+# Lints the FIPS EMA Helm chart and renders it with the default and the test values. Nothing is published here: release-helm-chart.yaml publishes the chart.
 on:
   workflow_dispatch:
   push:

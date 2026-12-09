@@ -63,8 +63,8 @@ The chart reads these Secrets by name; it never holds a password itself, so no p
 Write a values file, `ema-values.yaml`:
 
 ```yaml
-image:
-  tag: "1.9.13"     # the FIPS EMA version, 1.9.13 or later
+# image:
+#   tag: "1.9.13"   # only to run another FIPS EMA version than the chart's (1.9.13 or later)
 
 sempPasswords:
   brokers:          # one entry per ${<name>_SOLACE_SEMP_PASSWORD} in the connection file
@@ -75,22 +75,21 @@ sempPasswords:
 #   <label of your FIPS nodes>: "<value>"
 ```
 
-Get the chart from the EMA release on GitHub, with the same version as the image. It is in the release's source code, in `charts/event-management-agent-fips/`:
+The chart is published on GitHub Packages. Each chart version installs one EMA version, its `appVersion`. The [package page](https://github.com/orgs/SolaceProducts/packages?repo_name=event-management-agent) lists the chart versions; `helm show chart` shows the EMA version of one:
 
 ```sh
-VERSION=1.9.13
-curl -fsSLO https://github.com/SolaceProducts/event-management-agent/archive/refs/tags/v$VERSION.tar.gz
-tar xzf v$VERSION.tar.gz
-CHART=./event-management-agent-$VERSION/charts/event-management-agent-fips
+CHART=oci://ghcr.io/solaceproducts/charts/event-management-agent-fips
+CHART_VERSION=<chart version>
+helm show chart "$CHART" --version "$CHART_VERSION"
 ```
-
-Without internet access on the install host, download the file on another machine and copy it over. You can also download "Source code" from the [release page](https://github.com/SolaceProducts/event-management-agent/releases), or clone the repository at the tag (`git clone --depth 1 --branch v$VERSION https://github.com/SolaceProducts/event-management-agent.git`).
 
 Then install it:
 
 ```sh
-helm install ema "$CHART" --namespace ema -f ema-values.yaml
+helm install ema "$CHART" --version "$CHART_VERSION" --namespace ema -f ema-values.yaml
 ```
+
+Without internet access on the install host, run `helm pull "$CHART" --version "$CHART_VERSION"` on another machine, copy the `.tgz` file over, and install that file: `helm install ema ./event-management-agent-fips-<chart version>.tgz --namespace ema -f ema-values.yaml`.
 
 The release name (`ema` here) is also the name of the Deployment.
 
@@ -141,7 +140,7 @@ The chart always runs one pod and replaces it with `Recreate`: two pods of the s
 
 ## Upgrades and changes
 
-- **New EMA version:** get the chart of the new version (step 4), change `image.tag` and run `helm upgrade ema "$CHART" -n ema -f ema-values.yaml`. The old pod stops before the new one starts.
+- **New EMA version:** find the chart version that installs it (step 4) and run `helm upgrade ema "$CHART" --version <chart version> -n ema -f ema-values.yaml`. If you set `image.tag`, change it too. The old pod stops before the new one starts.
 - **CA change:** update the `ema-ca` Secret, then `kubectl -n ema rollout restart deployment/ema`.
 - **New managed event broker:** download the new connection file from Event Portal and update `ema-config`. Add the event broker's SEMP password to `ema-semp` and its name to `sempPasswords.brokers`, then `helm upgrade`. If only Secrets changed, restart the pod instead.
 - **Moving from a regular EMA to FIPS EMA:** don't carry over the old trust settings (`SSL_CERT_FILE`, a trust store in `JAVA_OPTS`, `CUSTOM_CA_CERTS_PRESENT`). If they stay, config push can keep using the old trust file while scans use the new bundle.

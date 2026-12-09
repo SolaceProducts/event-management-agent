@@ -1,0 +1,162 @@
+name: Release Helm Chart
+# Releases the FIPS EMA Helm chart to ghcr.io/solaceproducts/charts/event-management-agent-fips.
+# The prepare job sets the chart version (and appVersion, when emaVersion is given), commits the change to main and
+# tags it fips-chart-<chart version>. The publish job packages the chart from that tag and pushes it. If publish
+# fails, re-run the failed job: it publishes the same tag again, with no new commit.
+# Chart version: if Chart.yaml's version has no fips-chart-<version> tag yet, it is released as it is (the first
+# release, or a minor or major bump made in a PR); otherwise the patch number goes up by one.
+on:
+  workflow_dispatch:
+    inputs:
+      emaVersion:
+        description: "EMA version the chart installs by default (appVersion), in X.Y.Z form. Leave empty to keep the current one (a change to the chart only). Its FIPS image must already be on registry.solace.com: this workflow can't check that."
+        required: false
+        default: ""
+      dry_run:
+        description: "Dry run: show the Chart.yaml change and package the chart, but commit, tag and publish nothing."
+        type: boolean
+        required: false
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CHART: charts/event-management-agent-fips
+  OCI_REPO: oci://ghcr.io/solaceproducts/charts
+
+jobs:
+  prepare:
+    name: Prepare Chart Release
+    runs-on: ubuntu-latest
+    environment: prod
+    timeout-minutes: 10
+    permissions:
+      contents: read      # the push uses COMMIT_KEY, as the Maven release does
+    outputs:
+      version: ${{ steps.versions.outputs.version }}
+      tag: ${{ steps.versions.outputs.tag }}
+    steps:
+      - name: Check the branch
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Run this workflow from main, not $GITHUB_REF."
+          exit 1
+      - uses: actions/checkout@f43a0e5ff2bd294095638e18286ca9a3d1956744 # v3.6.0
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Work out the versions
+        id: versions
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EMA_VERSION: ${{ github.event.inputs.emaVersion }}
+        run: |
+          current=$(sed -n 's/^version: *//p' "$CHART/Chart.yaml")
+          current_app=$(sed -n 's/^appVersion: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$CHART/Chart.yaml")
+          [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Chart.yaml version '$current' is not X.Y.Z."; exit 1; }
+
+          if [[ -n "$EMA_VERSION" ]]; then
+            [[ "$EMA_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::emaVersion '$EMA_VERSION' is not X.Y.Z."; exit 1; }
+            gh release view "v$EMA_VERSION" --repo "$GITHUB_REPOSITORY" > /dev/null \
+              || { echo "::error::There is no EMA release v$EMA_VERSION."; exit 1; }
+            lowest=$(printf '%s\n%s\n' "$current_app" "$EMA_VERSION" | sort -V | head -1)
+            if [[ "$EMA_VERSION" != "$current_app" && "$lowest" == "$EMA_VERSION" ]]; then
+              echo "::error::emaVersion $EMA_VERSION is lower than the current appVersion $current_app."
+              exit 1
+            fi
+            app="$EMA_VERSION"
+          else
+            app="$current_app"
+          fi
+
+          if git rev-parse -q --verify "refs/tags/fips-chart-$current" > /dev/null; then
+            IFS=. read -r major minor patch <<< "$current"
+            version="$major.$minor.$((patch + 1))"
+          else
+            version="$current"
+          fi
+          if git rev-parse -q --verify "refs/tags/fips-chart-$version" > /dev/null; then
+            echo "::error::Tag fips-chart-$version already exists."
+            exit 1
+          fi
+
+          echo "Chart version: $current -> $version"
+          echo "appVersion (EMA): $current_app -> $app"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=fips-chart-$version" >> "$GITHUB_OUTPUT"
+          echo "app=$app" >> "$GITHUB_OUTPUT"
+      - name: Update Chart.yaml
+        env:
+          VERSION: ${{ steps.versions.outputs.version }}
+          APP: ${{ steps.versions.outputs.app }}
+        run: |
+          sed -i -e "s/^version: .*/version: $VERSION/" -e "s/^appVersion: .*/appVersion: \"$APP\"/" "$CHART/Chart.yaml"
+          grep -qx "version: $VERSION" "$CHART/Chart.yaml"
+          grep -qx "appVersion: \"$APP\"" "$CHART/Chart.yaml"
+          git diff
+      - name: Lint and package
+        run: |
+          helm lint --strict "$CHART"
+          helm lint --strict "$CHART" -f "$CHART/ci/test-values.yaml"
+          helm package "$CHART" --destination /tmp/chart
+      - name: Commit and tag
+        if: ${{ !fromJSON(github.event.inputs.dry_run) }}
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.COMMIT_KEY }}
+          VERSION: ${{ steps.versions.outputs.version }}
+          APP: ${{ steps.versions.outputs.app }}
+          TAG: ${{ steps.versions.outputs.tag }}
+        run: |
+          mkdir -p ~/.ssh
+          echo "$SSH_PRIVATE_KEY" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          ssh-keyscan -t rsa,ecdsa,ed25519 github.com >> ~/.ssh/known_hosts
+          git config user.email "actions@github.com"
+          git config user.name "GitHub Actions"
+          git remote set-url origin "git@github.com:$GITHUB_REPOSITORY.git"
+
+          if ! git diff --quiet; then
+            git commit -am "[chart-release] event-management-agent-fips $VERSION (EMA $APP)"
+          fi
+          git tag -a "$TAG" -m "FIPS EMA Helm chart $VERSION (EMA $APP)"
+          git push origin HEAD:main "$TAG"
+      - name: Dry run summary
+        if: ${{ fromJSON(github.event.inputs.dry_run) }}
+        env:
+          VERSION: ${{ steps.versions.outputs.version }}
+          TAG: ${{ steps.versions.outputs.tag }}
+        run: |
+          echo "::warning::DRY RUN: nothing was committed, tagged or published."
+          echo "A real run would commit the Chart.yaml change above to main, tag it $TAG,"
+          echo "and push event-management-agent-fips-$VERSION.tgz to $OCI_REPO."
+
+  publish:
+    name: Publish Chart
+    needs: prepare
+    if: ${{ !fromJSON(github.event.inputs.dry_run) }}
+    runs-on: ubuntu-latest
+    # no environment: prepare already had the prod approval, and this job needs only GITHUB_TOKEN
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@f43a0e5ff2bd294095638e18286ca9a3d1956744 # v3.6.0
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+      - name: Package and push
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          grep -qx "version: $VERSION" "$CHART/Chart.yaml"
+          helm package "$CHART" --destination /tmp/chart
+          echo "$GH_TOKEN" | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          helm push "/tmp/chart/event-management-agent-fips-$VERSION.tgz" "$OCI_REPO"
+          echo "Published $OCI_REPO/event-management-agent-fips:$VERSION"
+          echo "::notice::If this is the first release, check that the package is public: https://github.com/orgs/SolaceProducts/packages?repo_name=event-management-agent"
