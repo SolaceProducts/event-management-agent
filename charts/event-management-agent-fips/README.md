@@ -11,7 +11,7 @@ The chart creates one Deployment with one pod. It creates no Service: EMA only m
 - A Sovereign Home Cloud installation with Event Portal, and its E-VMR registered in Ops UI. The installation registers its own event broker as the E-VMR.
 - Nodes in FIPS mode for EMA (`/proc/sys/crypto/fips_enabled` is `1`). The Java in the image switches to FIPS mode only on such a node. If the cluster also has other nodes, keep EMA on the FIPS ones with `nodeSelector`.
 - Credentials for `registry.solace.com` with access to the FIPS images' path, `solace/home-cloud-control-plane-fips/`. Air-gapped installations mirror the EMA image into their own registry, like the other Home Cloud images, and set `image.repository`.
-- Helm 3.8 or later, and `kubectl` (or `oc` on OpenShift).
+- Helm 3, and `kubectl` (or `oc` on OpenShift).
 
 ## 1. Create the EMA in Event Portal
 
@@ -93,7 +93,7 @@ helm install ema "$CHART" --namespace ema -f ema-values.yaml
 
 The release name (`ema` here) is also the name of the Deployment.
 
-Don't set `JAVA_OPTS`, a `command:` or any FIPS flags. The image already has them.
+You don't need `JAVA_OPTS`, a `command:` or any FIPS flags: the image has them. Don't set `jdk.tls.namedGroups` yourself.
 
 ### OpenShift
 
@@ -155,7 +155,7 @@ The chart always runs one pod and replaces it with `Recreate`: two pods of the s
 | `CreateContainerConfigError`: `couldn't find key … in Secret ema/ema-semp` | A name in `sempPasswords.brokers` has no key in the `ema-semp` Secret | Add the key, or fix the name |
 | Pod stays in `ContainerCreating`; `kubectl -n ema describe pod` shows `FailedMount … secret "…" not found` | The connection file or CA bundle Secret doesn't exist, or has another name | Create it, or set `connectionFile.secretName` or `caBundle.secretName` |
 | `CrashLoopBackOff`, and the log ends with `All hosts in the host list … are not resolvable` | EMA can't reach the event broker in the connection file | Check DNS and the network path from the cluster to that event broker |
-| Pod fails at start with an error about the CA bundle | The file isn't valid PEM | Check the file in the `ema-ca` Secret |
+| `CrashLoopBackOff`, and the log shows `Cannot start: EMA_CA_BUNDLE=… is not a PEM certificate bundle` (or `holds no certificates`) | The file in the `ema-ca` Secret isn't a PEM file of CA certificates | Fix the file and recreate the Secret |
 | `PKIX path building failed` | The CA for that server is missing from the bundle | Add the CA, update the Secret, restart the pod |
 | `No subject alternative DNS name matching … found` | EMA connects to a name that isn't in the server certificate's SAN | Reissue the certificate with that name, or connect to a name that is in the SAN |
 | Every TLS connection fails: `Could not generate keypair for algorithm: X25519MLKEM768` | The Java TLS group limit is missing or overridden: the regular image, or a Java option that sets `jdk.tls.namedGroups` | Use the FIPS image, 1.9.13 or later, and don't set `jdk.tls.namedGroups` yourself |
