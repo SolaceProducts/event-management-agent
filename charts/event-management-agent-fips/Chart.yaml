@@ -1,6 +1,6 @@
 apiVersion: v2
 name: event-management-agent-fips
-description: Self-managed FIPS Event Management Agent (EMA) for Event Portal in a Sovereign Home Cloud
+description: Self-managed FIPS Event Management Agent (EMA) for Event Portal
 type: application
 # Chart version, separate from the EMA version.
 version: 0.1.0

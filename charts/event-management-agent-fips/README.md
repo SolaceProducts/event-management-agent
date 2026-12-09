@@ -1,6 +1,6 @@
 # FIPS Event Management Agent Helm chart
 
-This chart installs a self-managed FIPS Event Management Agent (EMA) in your own Kubernetes or OpenShift cluster. It is for Sovereign Home Cloud, where Event Portal reaches your event brokers only through a self-managed EMA.
+This chart installs a self-managed FIPS Event Management Agent (EMA) in your own Kubernetes or OpenShift cluster. It is for Event Portal installations where EMA must run in FIPS mode.
 
 The FIPS EMA image (`event-management-agent-fips`, from EMA 1.9.13) has every FIPS setting built in: the Java FIPS settings, strict mode, and Go FIPS mode for the config push tools. You don't add any FIPS settings. You provide the cluster, the connection file, your CA certificates and the event broker passwords.
 
@@ -8,9 +8,9 @@ The chart creates one Deployment with one pod. It creates no Service: EMA only m
 
 ## Before you start
 
-- A Sovereign Home Cloud installation with Event Portal, and its E-VMR registered in Ops UI. The installation registers its own event broker as the E-VMR.
+- An Event Portal installation, with the event broker that EMA uses to reach Event Portal set up.
 - Nodes in FIPS mode for EMA (`/proc/sys/crypto/fips_enabled` is `1`). The Java in the image switches to FIPS mode only on such a node. If the cluster also has other nodes, keep EMA on the FIPS ones with `nodeSelector`.
-- Credentials for `registry.solace.com` with access to the FIPS images' path, `solace/home-cloud-control-plane-fips/`. Air-gapped installations mirror the EMA image into their own registry, like the other Home Cloud images, and set `image.repository`.
+- Credentials for `registry.solace.com` with access to the FIPS images' path, `solace/home-cloud-control-plane-fips/`. Air-gapped installations mirror the EMA image into their own registry and set `image.repository`.
 - Helm 3, and `kubectl` (or `oc` on OpenShift).
 
 ## 1. Create the EMA in Event Portal
