@@ -1,0 +1,14 @@
+apiVersion: v2
+name: event-management-agent-fips
+description: Self-managed FIPS Event Management Agent (EMA) for Event Portal in a Sovereign Home Cloud
+type: application
+# Chart version, separate from the EMA version.
+version: 0.1.0
+# The FIPS EMA image tag used when image.tag is empty. The first FIPS image is 1.9.13.
+appVersion: "1.9.13"
+home: https://github.com/SolaceProducts/event-management-agent
+sources:
+  - https://github.com/SolaceProducts/event-management-agent
+maintainers:
+  - name: Solace
+    url: https://solace.com

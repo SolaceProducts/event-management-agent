@@ -1,0 +1,50 @@
+name: Helm Chart
+# Lints the FIPS EMA Helm chart and renders it with the default and the test values. Nothing is published.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'charts/**'
+      - '.github/workflows/helm-chart.yaml'
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'charts/**'
+      - '.github/workflows/helm-chart.yaml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint_chart:
+    name: Lint Helm Chart
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CHART: charts/event-management-agent-fips
+    steps:
+      - uses: actions/checkout@f43a0e5ff2bd294095638e18286ca9a3d1956744 # v3.6.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      # Helm comes with the ubuntu-latest runner image.
+      - name: Lint
+        run: |
+          helm version
+          helm lint --strict "$CHART"
+          helm lint --strict "$CHART" -f "$CHART/ci/test-values.yaml"
+      - name: Render
+        run: |
+          helm template ema "$CHART" > /tmp/default.yaml
+          helm template ema "$CHART" -f "$CHART/ci/test-values.yaml" > /tmp/test-values.yaml
+          # the Deployment must stay at one pod, replaced with Recreate
+          for f in /tmp/default.yaml /tmp/test-values.yaml; do
+            grep -q '^  replicas: 1$' "$f" || { echo "FAIL: $f: replicas is not 1" >&2; exit 1; }
+            grep -q '^    type: Recreate$' "$f" || { echo "FAIL: $f: strategy is not Recreate" >&2; exit 1; }
+          done
+          cat /tmp/test-values.yaml
