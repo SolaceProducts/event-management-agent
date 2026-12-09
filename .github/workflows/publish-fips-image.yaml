@@ -1,6 +1,7 @@
 name: Publish FIPS Image
-# Builds the FIPS image (service/application/docker/Dockerfile.fips) from a released jar, checks it, scans it in
-# Prisma and pushes it to ECR as event-management-agent-fips:<version>.
+# Builds the FIPS image (service/application/docker/Dockerfile.fips) from a released jar, runs the same checks as
+# build-fips-image.yaml (check-fips-image.sh, check-payload.sh), scans it in Prisma and pushes it to ECR as
+# event-management-agent-fips:<version>.
 # Called by release.yaml on every release. Run it by hand to publish the FIPS image for a version that is already
 # released (for example after this job failed in the release run): the regular release is never touched.
 # Unlike the regular image, which release.yaml retags from ECR :main, the FIPS image is built here, from the jar that
@@ -157,6 +158,10 @@ jobs:
       - name: Check Image
         working-directory: service/application/docker
         run: ./check-fips-image.sh "$IMAGE"
+      - name: check-payload
+        id: check_payload
+        working-directory: service/application/docker
+        run: ./check-payload.sh "$IMAGE" "$RUNNER_TEMP/check-payload"
 
       # Scans the local image before anything is pushed, so a blocked image never gets the version tag.
       # Guardian product = the image repo, event-management-agent-fips (DATAGO-165024).
@@ -197,36 +202,33 @@ jobs:
       - name: Push to ECR
         id: push
         if: env.DRY_RUN != 'true'
-        env:
-          AWS_REGION: ${{ secrets.EMA_AWS_DEFAULT_REGION }}
         run: |
           docker push "$IMAGE"
-          # The digest to copy from, e.g. to gcr.io with `docker buildx imagetools create` (release runbook)
-          DIGEST=$(aws ecr describe-images --repository-name "$REPO" --image-ids imageTag="$VERSION" \
-            --region "$AWS_REGION" --query 'imageDetails[0].imageDigest' --output text)
-          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+          # The digest to copy from, e.g. to gcr.io with `docker buildx imagetools create` (release runbook). Read
+          # locally, not from ECR: once the push is done, no other call may fail the step, or a rerun would refuse
+          # the published tag.
+          DIGEST=$(docker image inspect "$IMAGE" --format '{{range .RepoDigests}}{{println .}}{{end}}' |
+            sed -n "s|^${IMAGE%:*}@||p" | head -n 1) || true
+          echo "digest=${DIGEST:-unknown, see the push log}" >> "$GITHUB_OUTPUT"
 
       - name: Summary
         if: always()
+        working-directory: service/application/docker
         env:
           BUILD_OUTCOME: ${{ steps.build.outcome }}
+          CHECK_PAYLOAD_OUTCOME: ${{ steps.check_payload.outcome }}
           PUSH_OUTCOME: ${{ steps.push.outcome || 'skipped' }}
           DIGEST: ${{ steps.push.outputs.digest }}
           PRISMA_SCAN: ${{ inputs.prisma_scan }}
         run: |
-          # the FIPS checks' own lines from the build log, as in build-fips-image.yaml
-          checks=$(sed -E 's/^#[0-9]+ [0-9.]+ //' "$RUNNER_TEMP/fips-build.log" 2>/dev/null |
-            grep -E '^(== |GO-[0-9]+-[0-9]+ |    (allowed|FAIL)|NOTE: |FAIL: |test\| ((FAIL|ERROR): \S+ \(|FAILED \())' || true)
           {
             echo "### FIPS image $REPO:$VERSION"
             if [[ "$DRY_RUN" == "true" ]]; then
               echo "Dry run: built and checked from the current commit; not scanned, not pushed."
             else
-              echo "- Build: \`$BUILD_OUTCOME\`"
               echo "- Prisma scan and Guardian gate: \`$([[ "$PRISMA_SCAN" == "true" ]] && echo on || echo "OFF (prisma_scan=false)")\`"
               echo "- Push to ECR: \`$PUSH_OUTCOME\`${DIGEST:+, digest \`$DIGEST\`}"
             fi
-            echo '```'
-            echo "${checks:-(no FIPS check output)}"
-            echo '```'
+            ./fips-check-summary.sh build "$RUNNER_TEMP/fips-build.log" "$BUILD_OUTCOME"
+            ./fips-check-summary.sh check-payload "$RUNNER_TEMP/check-payload" "$CHECK_PAYLOAD_OUTCOME"
           } >> "$GITHUB_STEP_SUMMARY"
