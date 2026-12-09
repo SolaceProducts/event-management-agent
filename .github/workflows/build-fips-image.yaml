@@ -1,6 +1,7 @@
 name: Build FIPS Image
 # Builds the FIPS image (service/application/docker/Dockerfile.fips) and checks that it starts.
-# Build only: nothing is pushed. The FIPS checks run inside the image build (see Dockerfile.fips).
+# Build only: nothing is pushed. The FIPS checks run inside the image build (see Dockerfile.fips), then Red Hat's
+# check-payload scans the built image.
 # PRs run it only when they touch the image; main and the daily run check everything, because the vulnerability
 # database changes without a PR. A failed scheduled run notifies whoever last edited the cron line.
 on:
@@ -93,11 +94,10 @@ jobs:
           docker run --rm -v "$RUNNER_TEMP/check-payload:/out" -e GOBIN=/out -e CGO_ENABLED=0 "$go_image" \
             go install -ldflags "-X main.Commit=${CHECK_PAYLOAD_VERSION}" \
             "github.com/openshift/check-payload@${CHECK_PAYLOAD_COMMIT}"
-          # not under /rootfs: the built-in configuration skips it, so the scan would pass without checking anything
           docker export -o "$RUNNER_TEMP/check-payload/image.tar" "$(docker create "$IMAGE")"
           docker run --rm --user 0 --entrypoint sh -v "$RUNNER_TEMP/check-payload:/cp" "$base_image" -c '
             mkdir /image && tar -x -f /cp/image.tar -C /image &&
-            /cp/check-payload scan local --path /image --output-file /cp/report.txt'
+            /cp/check-payload scan local --path /image --fail-on-warnings --output-file /cp/report.txt'
       - name: Summary
         if: always()
         env:
@@ -123,14 +123,17 @@ jobs:
             echo "${checks:-(no FIPS check output)}"
             echo '```'
             echo "### check-payload ${CHECK_PAYLOAD_VERSION}"
+            report="$RUNNER_TEMP/check-payload/report.txt"
             case "$CHECK_PAYLOAD_OUTCOME" in
               success) echo "Passed" ;;
-              failure) echo "Failed, see below and the check-payload log" ;;
+              failure)
+                if [ -s "$report" ]; then echo "Failed, see below and the check-payload log"
+                else echo "Did not finish, see the check-payload log"; fi ;;
               *) echo "Not run" ;;
             esac
-            if [ -s "$RUNNER_TEMP/check-payload/report.txt" ]; then
+            if [ -s "$report" ]; then
               echo '```'
-              cat "$RUNNER_TEMP/check-payload/report.txt"
+              cat "$report"
               echo '```'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
