@@ -10,7 +10,7 @@ This README covers EMA connected to Event Portal. For standalone mode, see the [
 
 ## Before you start
 
-- Nodes in FIPS mode for EMA (`/proc/sys/crypto/fips_enabled` is `1`). The Java in the image switches to FIPS mode only on such a node. If the cluster also has other nodes, keep EMA on the FIPS ones with `nodeSelector`.
+- Nodes in FIPS mode for EMA (`/proc/sys/crypto/fips_enabled` is `1`). The Java in the image switches to FIPS mode only on such a node. If the cluster also has other nodes, keep EMA on the FIPS ones with `nodeSelector`. Before EMA starts, the chart checks the node and stops the pod if it isn't in FIPS mode.
 - Credentials for `registry.solace.com` with access to the FIPS images' path, `solace/home-cloud-control-plane-fips/`. Air-gapped installations mirror the EMA image into their own registry and set `image.repository`.
 - Helm 3, and `kubectl` (or `oc` on OpenShift).
 
@@ -19,6 +19,8 @@ This README covers EMA connected to Event Portal. For standalone mode, see the [
 Create a self-managed EMA, add the event brokers it should manage, and download the connection file.
 
 The connection file contains the password EMA uses to log in to Event Portal's event broker, so the chart reads it from a Secret, not a ConfigMap. For each managed event broker, the file refers to its SEMP password through an environment variable such as `${mybroker_SOLACE_SEMP_PASSWORD}`. You list these names in step 4.
+
+The file can refer to other passwords the same way, for example for Kafka, a schema registry or a proxy. EMA doesn't start if one of these variables is unset. You set them with `extraEnv` in step 4.
 
 ## 2. Build the CA bundle
 
@@ -30,9 +32,12 @@ Put every CA certificate EMA needs into one PEM file:
 
 Rules:
 
+- **EMA trusts only the bundle**, not the image's default CAs. If EMA also connects to a server with a public certificate (for example a cloud Kafka or schema registry), add that public CA too.
 - **Every name EMA connects to must be in the server certificate's SAN.** EMA checks the host name; keep that check on.
 - **Keep the bundle to the CAs EMA needs.** A large bundle, such as a full public-roots file, can be too big for `kubectl apply`. If you need a large one, use `kubectl create secret` (below) or `kubectl apply --server-side`.
-- **EMA reads the bundle only at startup.** After a CA change, update the Secret and restart the pod.
+- **Restart the pod after a CA change.** Java builds its trust store from the bundle at startup, but config push reads the file on every run. Until the restart, config push trusts the new CAs and scans trust the old ones.
+
+No private CA at all? If every server EMA connects to has a certificate from a public CA in the image's default trust store, skip the bundle: don't create `ema-ca` in step 3, and set `caBundle.secretName: ""` in step 4.
 
 ## 3. Create the Secrets
 
@@ -46,6 +51,7 @@ kubectl -n "$NS" create secret docker-registry solace-registry \
 kubectl -n "$NS" create secret generic ema-config \
   --from-file=ema.yml=./<downloaded-connection-file>.yml
 
+# skip if you set caBundle.secretName: "" (step 2)
 kubectl -n "$NS" create secret generic ema-ca \
   --from-file=ca-bundle.pem=./ca-bundle.pem
 
@@ -69,6 +75,14 @@ Write a values file, `ema-values.yaml`:
 sempPasswords:
   brokers:          # one entry per ${<name>_SOLACE_SEMP_PASSWORD} in the connection file
     - mybroker
+
+# every other ${…} variable in the connection file, for example a Kafka password:
+# extraEnv:
+#   - name: <variable name from the connection file>
+#     valueFrom:
+#       secretKeyRef:
+#         name: ema-kafka
+#         key: password
 
 # if the cluster also has nodes that are not in FIPS mode:
 # nodeSelector:
@@ -120,13 +134,14 @@ The values you're most likely to set. `values.yaml` lists them all, with comment
 | `image.tag` | the chart's `appVersion` | The FIPS EMA version |
 | `imagePullSecrets` | `[{name: solace-registry}]` | Secret with the registry credentials |
 | `connectionFile.secretName`, `.key` | `ema-config`, `ema.yml` | Secret with the connection file |
-| `caBundle.secretName`, `.key` | `ema-ca`, `ca-bundle.pem` | Secret with the CA bundle; the chart sets `EMA_CA_BUNDLE` |
+| `caBundle.secretName`, `.key` | `ema-ca`, `ca-bundle.pem` | Secret with the CA bundle; the chart sets `EMA_CA_BUNDLE`. `""` for no bundle (step 2) |
 | `sempPasswords.secretName` | `ema-semp` | Secret with the SEMP passwords |
-| `sempPasswords.brokers` | `[]` | For each name, EMA gets `<name>_SOLACE_SEMP_PASSWORD` from key `<name>` |
-| `extraEnv`, `extraEnvFrom` | `[]` | Other environment variables, for example a proxy password |
+| `sempPasswords.brokers` | `[]` | For each name, EMA gets `<name>_SOLACE_SEMP_PASSWORD` from key `<name>`. Variables with other names go in `extraEnv` |
+| `extraEnv`, `extraEnvFrom` | `[]` | Every other `${…}` variable in the connection file (for example a Kafka, schema registry or proxy password), and other environment variables |
 | `port` | `8180` | Must match `server.port` in the connection file; the health checks use it |
 | `probes.enabled` | `true` | Startup, liveness and readiness checks on `/actuator/health` |
-| `resources` | 250m CPU and 1Gi memory requested, 2Gi memory limit | |
+| `resources` | 250m CPU and 1Gi memory requested, 2Gi memory limit | Java's heap is 25% of the memory limit; if EMA runs out of memory, raise the limit |
+| `fipsCheck.enabled` | `true` | Stop the pod if the node isn't in FIPS mode. Turn off only to try the chart without FIPS nodes |
 | `nodeSelector`, `tolerations`, `affinity` | none | Keep EMA on nodes in FIPS mode |
 | `podSecurityContext` | non-root, user 1000, group 0 | On OpenShift, see above |
 
@@ -135,20 +150,21 @@ The chart always runs one pod and replaces it with `Recreate`: two pods of the s
 ## Upgrades and changes
 
 - **New EMA version:** run `helm upgrade ema "$CHART" --version <EMA version> -n ema -f ema-values.yaml`. If you set `image.tag`, change it too. The old pod stops before the new one starts.
-- **CA change:** update the `ema-ca` Secret, then `kubectl -n ema rollout restart deployment/ema`.
+- **CA change:** update the `ema-ca` Secret, then `kubectl -n ema rollout restart deployment/ema`, so scans and config push both use the new CAs.
 - **New managed event broker:** download the new connection file from Event Portal and update `ema-config`. Add the event broker's SEMP password to `ema-semp` and its name to `sempPasswords.brokers`, then `helm upgrade`. If only Secrets changed, restart the pod instead.
-- **Moving from a regular EMA to FIPS EMA:** don't carry over the old trust settings (`SSL_CERT_FILE`, a trust store in `JAVA_OPTS`, `CUSTOM_CA_CERTS_PRESENT`). If they stay, config push can keep using the old trust file while scans use the new bundle.
+- **Moving from a regular EMA to FIPS EMA:** don't carry over `SSL_CERT_FILE` or `SSL_CERT_DIR`. If `SSL_CERT_FILE` stays, config push uses that file instead of the bundle, while scans use the bundle. If `SSL_CERT_DIR` stays, config push also trusts the CAs in that directory. A trust store in `JAVA_OPTS` and `CUSTOM_CA_CERTS_PRESENT` are ignored when the bundle is set; you can remove them too.
 - **Remove EMA:** `helm uninstall ema -n ema`. The Secrets stay; delete them yourself.
 
 ## Troubleshooting
 
 | Symptom | Likely cause | Fix |
 | --- | --- | --- |
+| Pod in `Init:CrashLoopBackOff`; `kubectl -n ema logs deploy/ema -c fips-check` says the node is not in FIPS mode | The pod runs on a node that isn't in FIPS mode | Set `nodeSelector` to your FIPS nodes |
 | Pod stays `Pending` | No node matches `nodeSelector`, or the requested CPU and memory don't fit | Check the node labels and `resources` |
 | `ErrImagePull` or `ImagePullBackOff` | Missing or wrong registry credentials, or no access to the FIPS path | Check the `solace-registry` Secret and your access |
 | `CreateContainerConfigError`: `couldn't find key … in Secret ema/ema-semp` | A name in `sempPasswords.brokers` has no key in the `ema-semp` Secret | Add the key, or fix the name |
 | Pod stays in `ContainerCreating`; `kubectl -n ema describe pod` shows `FailedMount … secret "…" not found` | The connection file or CA bundle Secret doesn't exist, or has another name | Create it, or set `connectionFile.secretName` or `caBundle.secretName` |
-| `CrashLoopBackOff`, and the log ends with `All hosts in the host list … are not resolvable` | EMA can't reach the event broker in the connection file | Check DNS and the network path from the cluster to that event broker |
+| `CrashLoopBackOff`, and the log ends with `All hosts in the host list … are not resolvable` | EMA can't resolve the host name of the event broker in the connection file | Check DNS from the cluster |
 | `CrashLoopBackOff`, and the log shows `Cannot start: EMA_CA_BUNDLE=… is not a PEM certificate bundle` (or `holds no certificates`) | The file in the `ema-ca` Secret isn't a PEM file of CA certificates | Fix the file and recreate the Secret |
 | `PKIX path building failed` | The CA for that server is missing from the bundle | Add the CA, update the Secret, restart the pod |
 | `No subject alternative DNS name matching … found` | EMA connects to a name that isn't in the server certificate's SAN | Reissue the certificate with that name, or connect to a name that is in the SAN |

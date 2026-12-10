@@ -1,5 +1,5 @@
 name: Helm Chart
-# Lints the FIPS EMA Helm chart and renders it with the default and the test values. Nothing is published here: publish-helm-chart.yaml publishes the chart.
+# Lints the FIPS EMA Helm chart and renders it with the default, the test and the variants values. Nothing is published here: publish-helm-chart.yaml publishes the chart.
 on:
   workflow_dispatch:
   push:
@@ -38,13 +38,21 @@ jobs:
           helm version
           helm lint --strict "$CHART"
           helm lint --strict "$CHART" -f "$CHART/ci/test-values.yaml"
+          helm lint --strict "$CHART" -f "$CHART/ci/variants-values.yaml"
       - name: Render
         run: |
           helm template ema "$CHART" > /tmp/default.yaml
           helm template ema "$CHART" -f "$CHART/ci/test-values.yaml" > /tmp/test-values.yaml
+          helm template ema "$CHART" -f "$CHART/ci/variants-values.yaml" > /tmp/variants.yaml
           # the Deployment must stay at one pod, replaced with Recreate
-          for f in /tmp/default.yaml /tmp/test-values.yaml; do
+          for f in /tmp/default.yaml /tmp/test-values.yaml /tmp/variants.yaml; do
             grep -q '^  replicas: 1$' "$f" || { echo "FAIL: $f: replicas is not 1" >&2; exit 1; }
             grep -q '^    type: Recreate$' "$f" || { echo "FAIL: $f: strategy is not Recreate" >&2; exit 1; }
           done
-          cat /tmp/test-values.yaml
+          # the FIPS node check is on by default
+          grep -q -- '- name: fips-check$' /tmp/default.yaml || { echo "FAIL: default: no fips-check init container" >&2; exit 1; }
+          # variants: no CA bundle, no probes, no FIPS node check, no fixed user (OpenShift)
+          for p in EMA_CA_BUNDLE startupProbe fips-check runAsUser runAsGroup; do
+            if grep -q "$p" /tmp/variants.yaml; then echo "FAIL: variants: $p is still rendered" >&2; exit 1; fi
+          done
+          cat /tmp/test-values.yaml /tmp/variants.yaml

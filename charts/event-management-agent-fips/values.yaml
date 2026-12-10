@@ -16,9 +16,9 @@ connectionFile:
   secretName: ema-config
   key: ema.yml
 
-# One PEM file with every CA certificate EMA must trust. EMA builds its trust store from it at startup
-# (EMA_CA_BUNDLE). Set secretName to "" only if every server EMA connects to has a certificate from a
-# CA in the image's default trust store.
+# One PEM file with every CA certificate EMA must trust (EMA_CA_BUNDLE). EMA then trusts only the bundle,
+# not the image's default CAs. Set secretName to "" only if every server EMA connects to has a certificate
+# from a CA in the image's default trust store.
 caBundle:
   secretName: ema-ca
   key: ca-bundle.pem
@@ -26,12 +26,14 @@ caBundle:
 # SEMP passwords of the managed event brokers. For each name in brokers, EMA gets the environment
 # variable <name>_SOLACE_SEMP_PASSWORD from the key <name> of the Secret. The names must match the
 # variables in the connection file exactly, e.g. ${mybroker_SOLACE_SEMP_PASSWORD} -> mybroker.
+# A variable with another name goes in extraEnv.
 sempPasswords:
   secretName: ema-semp
   brokers: []
   #  - mybroker
 
-# More environment variables for EMA, e.g. the proxy password (SOLACE_PROXY_PASSWORD).
+# More environment variables for EMA: every other ${VAR} in the connection file (for example a Kafka,
+# schema registry or proxy password; EMA doesn't start if one is unset), and anything else EMA reads.
 extraEnv: []
 #  - name: SOLACE_PROXY_PASSWORD
 #    valueFrom:
@@ -57,6 +59,7 @@ probes:
     periodSeconds: 10
     failureThreshold: 3
 
+# Java's heap is 25% of the memory limit (about 512Mi with 2Gi). If EMA runs out of memory, raise the limit.
 resources:
   requests:
     cpu: 250m
@@ -78,6 +81,11 @@ securityContext:
   allowPrivilegeEscalation: false
   capabilities:
     drop: ["ALL"]
+
+# Before EMA starts, an init container checks that the node is in FIPS mode (/proc/sys/crypto/fips_enabled
+# is 1) and stops the pod if not. Turn it off only to try the chart on a cluster without FIPS nodes.
+fipsCheck:
+  enabled: true
 
 # EMA must run on nodes in FIPS mode. If the cluster also has other nodes, select the FIPS ones here.
 nodeSelector: {}

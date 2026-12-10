@@ -5,6 +5,7 @@ name: Publish Helm Chart
 # Meant to be called by release.yaml after the FIPS image is published. Run it by hand to publish the chart for a
 # version that is already released (for example after this job failed in the release run).
 # A published chart version is never overwritten: a fix to the chart alone ships with the next EMA release.
+# A dry run lints and packages the current commit and checks ghcr.io (read-only), but pushes nothing.
 on:
   workflow_call:
     inputs:
@@ -13,7 +14,7 @@ on:
         type: string
         required: true
       dry_run:
-        description: "Lint and package the chart from the current commit; push nothing"
+        description: "Lint and package the chart from the current commit and check ghcr.io; push nothing"
         type: boolean
         default: false
   workflow_dispatch:
@@ -22,6 +23,10 @@ on:
         description: "Released version, X.Y.Z, 1.9.13 or later (tag vX.Y.Z must exist; older tags have no chart). Its FIPS image must be on registry.solace.com for customers to install it: this workflow can't check that."
         required: true
         default: "A.B.C"
+      dry_run:
+        description: "Lint and package the chart from the current commit and check ghcr.io; push nothing"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -76,23 +81,28 @@ jobs:
           grep -qx "appVersion: $VERSION" /tmp/chart/Chart.yaml
 
       - name: Log in to ghcr.io
-        if: env.DRY_RUN != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: echo "$GH_TOKEN" | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
 
+      # Runs in dry runs too, so a dry run shows how ghcr.io answers this job's token before a real release.
       - name: Check the chart version is not published yet
-        if: env.DRY_RUN != 'true'
         run: |
           if out=$(helm show chart "$OCI_REPO/event-management-agent-fips" --version "$VERSION" 2>&1); then
-            echo "::error::Chart $VERSION is already on ghcr.io. A published chart version is never overwritten."
+            msg="Chart $VERSION is already on ghcr.io. A published chart version is never overwritten."
+            if [[ "$DRY_RUN" == "true" ]]; then
+              echo "::warning::$msg"
+              exit 0
+            fi
+            echo "::error::$msg"
             exit 1
           fi
           if ! grep -q "not found" <<< "$out"; then
             echo "$out"
-            echo "::error::Couldn't check whether chart $VERSION is already on ghcr.io."
+            echo "::error::Couldn't check whether chart $VERSION is already on ghcr.io. If ghcr.io says denied, the token can't read the package."
             exit 1
           fi
+          echo "Chart $VERSION is not on ghcr.io yet."
 
       - name: Push
         if: env.DRY_RUN != 'true'
@@ -104,6 +114,6 @@ jobs:
       - name: Dry run summary
         if: env.DRY_RUN == 'true'
         run: |
-          echo "::warning::DRY RUN: nothing was published."
+          echo "::warning::DRY RUN: nothing was published. The ghcr.io check above did run."
           echo "A real run would push event-management-agent-fips-$VERSION.tgz (version and appVersion $VERSION),"
           echo "packaged from tag v$VERSION, to $OCI_REPO."

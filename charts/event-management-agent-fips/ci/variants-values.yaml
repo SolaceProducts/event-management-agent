@@ -1,0 +1,28 @@
+# Used by the Helm Chart workflow: the branches test-values.yaml doesn't reach.
+caBundle:
+  secretName: ""
+probes:
+  enabled: false
+fipsCheck:
+  enabled: false
+# the OpenShift override from the README
+podSecurityContext:
+  runAsUser: null
+  runAsGroup: null
+tolerations:
+  - key: example.com/fips
+    operator: Exists
+    effect: NoSchedule
+affinity:
+  nodeAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: example.com/fips
+              operator: In
+              values: ["true"]
+podAnnotations:
+  example.com/owner: platform
+extraEnvFrom:
+  - secretRef:
+      name: ema-extra
