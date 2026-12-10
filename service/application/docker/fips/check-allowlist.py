@@ -26,16 +26,18 @@ opentofu-version <OpenTofu version being built> <allowlist> [<allowlist> ...]
 
 fips-modules <record> <package list> <base image root> <go build info>
     The image must have exactly the FIPS modules in the record (fips-modules.toml): each OS module's packages at the
-    recorded version, and the module version its library reports; each Go binary built with the recorded Go module
-    for the recorded architecture, and no Go binary missing from the record. Package list: one
+    recorded version, and the module version its library reports; no package that holds one of Red Hat's FIPS
+    modules missing from the record; each Go binary built with the recorded Go module for the recorded architecture,
+    and no Go binary missing from the record. Package list: one
     "<name> <version>-<release>.<arch>" line per package. Base image root: a folder holding the OS modules' libraries
     at their paths in the image. Go build info: go version -m output for the Go binaries. A module version that
     differs from the version on its certificate is printed as a NOTE; it doesn't fail.
 
 jar-native <allowlist> <jar> <report>
-    Every native library in the jar and the jars nested in it must be on the allowlist, and every allowlist entry
-    must match one. A native library is an entry named .so, .so.<n>, .dylib, .jnilib, .dll or .a, or an ELF file of
-    any name. Its key is the file name without the lib prefix, version and extension, so the builds of one library
+    Every native library in the jar and the archives nested in it must be on the allowlist, and every allowlist
+    entry must match one. A nested archive is a zip of any name (.jar, .zip, .war); other archive formats aren't
+    opened. A native library is an entry named .so, .so.<n>, .dylib, .jnilib, .dll or .a, or an ELF file of any
+    name. Its key is the file name without the lib prefix, version and extension, so the builds of one library
     for every OS and CPU, and its version bumps, share one entry. The report lists every native entry.
 
 Allowlist lines: the key (govulncheck: binary label, advisory ID and module; crypto-deps: package path; jar-native:
@@ -231,6 +233,12 @@ COMMON_KEYS = {"name": str, "cmvp": int, "certified_version": str, "version": st
 OS_MODULE_KEYS = {**COMMON_KEYS, "library": str, "packages": dict}
 GO_MODULE_KEYS = {**COMMON_KEYS, "gofips140": str, "binaries": list, "arch": str}
 MODULE_VERSION = re.compile(rb"\b[0-9]+\.[0-9]+\.[0-9]+-[0-9a-f]{16}\b")
+# The packages that hold Red Hat's RHEL 9 FIPS modules in a container image, as on
+# https://access.redhat.com/compliance/fips (the kernel's module is the host's). Each one in the image must be in the
+# record, so a base image that adds one can't skip the check.
+RED_HAT_MODULE_PACKAGES = {"nss-softokn", "nss-softokn-freebl", "openssl-fips-provider", "openssl-fips-provider-so",
+                           "gnutls", "nettle", "libgcrypt"}
+GO_BUILD_INFO_HEADER = re.compile(r"^(\S+): go\S*( .*)?$")
 
 
 def read_module_record(path):
@@ -259,8 +267,14 @@ def read_go_build_info(path):
     binaries = {}
     settings = None
     with open(path) as f:
-        for line in f:
-            header = re.match(r"^(\S+): go\S+$", line.rstrip("\n"))
+        for n, line in enumerate(f, 1):
+            line = line.rstrip("\n")
+            if not line:
+                continue
+            # every unindented line starts a binary, so one binary's settings can't be read as another's
+            header = GO_BUILD_INFO_HEADER.match(line)
+            if not line[0].isspace() and not header:
+                sys.exit(f"FAIL: {path}:{n}: not a go version -m binary line: {line}")
             if header:
                 label = os.path.basename(header.group(1)).split("_v")[0]
                 if label in binaries:
@@ -288,12 +302,13 @@ def check_fips_modules(record_path, packages_path, root, build_info_path):
         sys.exit(f"FAIL: {packages_path} lists no packages")
     go_binaries = read_go_build_info(build_info_path)
 
-    failures, notes, recorded_binaries = [], [], set()
+    failures, notes, recorded_binaries, recorded_packages = [], [], set(), set()
     for module in modules:
         name, version = module["name"], module["version"]
         where = f"{name} (CMVP #{module['cmvp']})"
         if "library" in module:
             for package, expected in sorted(module["packages"].items()):
+                recorded_packages.add(package)
                 found = installed.get(package)
                 if not found:
                     failures.append(f"{where}: package {package} is not in the image")
@@ -322,6 +337,9 @@ def check_fips_modules(record_path, packages_path, root, build_info_path):
         if version != module["certified_version"]:
             notes.append(f"{name}: the image has module version {version}; CMVP #{module['cmvp']} lists "
                          f"{module['certified_version']}")
+    for package in sorted((RED_HAT_MODULE_PACKAGES & set(installed)) - recorded_packages):
+        failures.append(f"package {package} holds a Red Hat FIPS module and is not in the record; add it to its "
+                        f"module's packages")
     for binary in sorted(set(go_binaries) - recorded_binaries):
         failures.append(f"Go binary {binary} is not in the record; add it to its Go module's binaries")
 
@@ -339,28 +357,28 @@ def check_fips_modules(record_path, packages_path, root, build_info_path):
 
 NATIVE_NAME = re.compile(r"\.(so(\.[0-9]+)*|dylib|jnilib|dll|a)$")
 ELF_MAGIC = b"\x7fELF"
+ZIP_MAGIC = b"PK\x03\x04"
 
 
 def native_entries(jar, path, counts):
-    """Yields the path (outer jar first) of every native entry in jar and the jars nested in it."""
+    """Yields the path (outer jar first) of every native entry in jar and the archives nested in it."""
     for info in jar.infolist():
         if info.is_dir():
             continue
         where = path + [info.filename]
-        if info.filename.endswith(".jar"):
-            counts["jars"] += 1
+        with jar.open(info) as f:
+            magic = f.read(4)
+        # a nested archive by content, not name: a .zip or .war holds native libraries as well as a .jar does
+        if magic == ZIP_MAGIC or info.filename.lower().endswith(".jar"):
+            counts["archives"] += 1
             try:
                 nested = zipfile.ZipFile(io.BytesIO(jar.read(info)))
             except zipfile.BadZipFile:
-                sys.exit(f"FAIL: {' > '.join(where)} is not a jar")
+                sys.exit(f"FAIL: {' > '.join(where)} is not a jar or zip")
             with nested:
                 yield from native_entries(nested, where, counts)
-        elif NATIVE_NAME.search(info.filename):
+        elif NATIVE_NAME.search(info.filename) or magic == ELF_MAGIC:
             yield where
-        else:
-            with jar.open(info) as f:
-                if f.read(len(ELF_MAGIC)) == ELF_MAGIC:
-                    yield where
 
 
 def library_name(entry):
@@ -371,7 +389,7 @@ def library_name(entry):
 
 def check_jar_native(allowlist_path, jar_path, report_path):
     allowlist = {k[0]: v for k, v in read_allowlist(allowlist_path, 1).items()}
-    counts = {"jars": 0}
+    counts = {"archives": 0}
     found = {}
     try:
         jar = zipfile.ZipFile(jar_path)
@@ -386,7 +404,8 @@ def check_jar_native(allowlist_path, jar_path, report_path):
             f.writelines(f"    {entry}\n" for entry in sorted(entries))
     new = sorted(set(found) - set(allowlist))
     stale = sorted(set(allowlist) - set(found))
-    print(f"== Native libraries in {os.path.basename(jar_path)} and the {plural(counts['jars'], 'jar', 'jars')} in it: "
+    archives = plural(counts["archives"], "archive", "archives")
+    print(f"== Native libraries in {os.path.basename(jar_path)} and the {archives} in it: "
           f"{plural(len(found), 'library', 'libraries')} ({plural(sum(map(len, found.values())), 'entry', 'entries')}), "
           f"{len(allowlist)} on the allowlist")
     for library in new:

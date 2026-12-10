@@ -74,8 +74,23 @@ jobs:
             --build-arg VULN_SCAN_ID="$VULN_SCAN_ID" \
             2>&1 | tee "$RUNNER_TEMP/fips-build.log"
       - name: Check Image
+        working-directory: service/application/docker
         run: |
           docker run --rm --entrypoint sh "$IMAGE" -c 'java -version && ls -l /opt/ema/terraform /opt/ema/fips'
+          # The FIPS module check in the build read the base image's packages and libraries. That holds only if the
+          # final stage adds, updates and removes no package and changes no file of a FIPS module's packages.
+          base_image=$(sed -n 's/^ARG BASE_IMAGE=//p' Dockerfile.fips)
+          qf='%{NAME} %{VERSION}-%{RELEASE}.%{ARCH}\n'
+          diff <(docker run --rm --entrypoint rpm "$base_image" -qa --qf "$qf" | sort) \
+               <(docker run --rm --entrypoint rpm "$IMAGE" -qa --qf "$qf" | sort) ||
+            { echo "FAIL: the image's packages (>) differ from the base image's (<), which the FIPS module check read"
+              exit 1; }
+          packages=$(python3 -c 'import sys, tomllib
+          modules = tomllib.load(open(sys.argv[1], "rb"))["module"]
+          print(" ".join(sorted(p for m in modules for p in m.get("packages", {}))))' fips/fips-modules.toml)
+          docker run --rm --user 0 --entrypoint rpm "$IMAGE" -V $packages ||
+            { echo "FAIL: files of these FIPS module packages changed in the image (rpm -V above): $packages"; exit 1; }
+          echo "Packages same as the base image's; FIPS module packages unchanged: $packages"
           # GODEBUG=fips140=only: any crypto outside the Go FIPS module fails. Start OpenTofu, then the provider
           # (through .terraformrc dev_overrides) by reading its schema.
           docker run --rm --entrypoint sh -e GODEBUG=fips140=only "$IMAGE" -c '

@@ -512,6 +512,14 @@ class CheckAllowlistTest(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("package nss-softokn-freebl is not in the image", out)
 
+    def test_modules_unrecorded_red_hat_module_package_fails(self):
+        extra = "libgcrypt 1.10.0-13.el9_8.x86_64\ngnutls-utils 3.8.10-9.el9_8.x86_64\n"
+        rc, out = self.fips_modules(packages=PACKAGES + extra)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("FAIL: package libgcrypt holds a Red Hat FIPS module and is not in the record", out)
+        # only the packages that hold a module
+        self.assertNotIn("gnutls-utils", out)
+
     def test_modules_package_installed_twice_fails(self):
         rc, out = self.fips_modules(packages=PACKAGES + "nss-softokn 3.125.0-1.el9_8.x86_64\n")
         self.assertEqual(rc, 1, out)
@@ -543,9 +551,18 @@ class CheckAllowlistTest(unittest.TestCase):
                 self.assertIn(message, out)
 
     def test_modules_go_binary_not_in_record_fails(self):
-        rc, out = self.fips_modules(build_info=go_build_info(extra="/out/bin/other: go1.27.4\n\tbuild\tGOARCH=amd64\n"))
+        for header in ("/out/bin/other: go1.27.4", "/out/bin/other: go1.27.4 X:jsonv2"):
+            with self.subTest(header=header):
+                rc, out = self.fips_modules(build_info=go_build_info(extra=header + "\n\tbuild\tGOARCH=amd64\n"))
+                self.assertEqual(rc, 1, out)
+                self.assertIn("Go binary other is not in the record", out)
+                # the other binary's settings are its own, not tofu's
+                self.assertNotIn("tofu is built with", out)
+
+    def test_modules_unknown_build_info_line_fails(self):
+        rc, out = self.fips_modules(build_info=go_build_info(extra="/out/bin/other: not a Go binary\n"))
         self.assertEqual(rc, 1, out)
-        self.assertIn("Go binary other is not in the record", out)
+        self.assertIn("buildinfo:11: not a go version -m binary line: /out/bin/other: not a Go binary", out)
 
     def test_modules_recorded_go_binary_missing_fails(self):
         rc, out = self.fips_modules(record=MODULE_RECORD.replace('"tofu", ', '"tofu", "helper", '))
@@ -586,8 +603,8 @@ class CheckAllowlistTest(unittest.TestCase):
         rc, out = self.jar_native()
         self.assertEqual(rc, 0, out)
         # every OS build of zstd-jni counts as one library; nested jars at every level are opened
-        self.assertIn("== Native libraries in app.jar and the 3 jars in it: 2 libraries (4 entries), 2 on the allowlist",
-                      out)
+        self.assertIn("== Native libraries in app.jar and the 3 archives in it: 2 libraries (4 entries), 2 on the "
+                      "allowlist", out)
         with open(self.report) as f:
             report = f.read()
         self.assertIn("zstd-jni: allowed: Zstandard compression for the Kafka client\n", report)
@@ -613,6 +630,15 @@ class CheckAllowlistTest(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("native library solclient.bin is not on the allowlist", out)
 
+    def test_jar_zip_of_any_name_is_opened(self):
+        for name in ("BOOT-INF/lib/natives.zip", "BOOT-INF/lib/data.bin", "BOOT-INF/lib/NATIVE.JAR"):
+            with self.subTest(name=name):
+                entries = {**APP_JAR, name: {"linux/libcrypto.so.3": b"\x7fELF"}}
+                rc, out = self.jar_native(entries=entries)
+                self.assertEqual(rc, 1, out)
+                self.assertIn(f"FAIL: native library crypto is not on the allowlist: app.jar > {name} > "
+                              f"linux/libcrypto.so.3", out)
+
     def test_jar_stale_entry_fails(self):
         rc, out = self.jar_native(allowlist=JAR_ALLOWLIST + "snappyjava Snappy compression\n")
         self.assertEqual(rc, 1, out)
@@ -626,7 +652,7 @@ class CheckAllowlistTest(unittest.TestCase):
     def test_jar_that_is_not_a_jar_fails(self):
         rc, out = self.jar_native(entries={"BOOT-INF/lib/broken.jar": b"not a zip"})
         self.assertEqual(rc, 1, out)
-        self.assertIn("app.jar > BOOT-INF/lib/broken.jar is not a jar", out)
+        self.assertIn("app.jar > BOOT-INF/lib/broken.jar is not a jar or zip", out)
         rc, out = self.run_checker("jar-native", self.write("allowlist", JAR_ALLOWLIST), self.write("app.jar", "text"),
                                    self.write("report.txt", ""))
         self.assertEqual(rc, 1, out)
