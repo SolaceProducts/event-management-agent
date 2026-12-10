@@ -34,8 +34,6 @@ jobs:
     timeout-minutes: 30
     env:
       IMAGE: event-management-agent-fips:ci
-      CHECK_PAYLOAD_VERSION: 0.4.3
-      CHECK_PAYLOAD_COMMIT: 627fa8313853b7bf1a0ad1dc5af2f10a13b48b55
     steps:
       - uses: actions/checkout@f43a0e5ff2bd294095638e18286ca9a3d1956744 # v3.6.0
         with:
@@ -73,67 +71,21 @@ jobs:
             --build-arg VULN_SCAN_ID="$VULN_SCAN_ID" \
             2>&1 | tee "$RUNNER_TEMP/fips-build.log"
       - name: Check Image
-        run: |
-          docker run --rm --entrypoint sh "$IMAGE" -c 'java -version && ls -l /opt/ema/terraform /opt/ema/fips'
-          # GODEBUG=fips140=only: any crypto outside the Go FIPS module fails. Start OpenTofu, then the provider
-          # (through .terraformrc dev_overrides) by reading its schema.
-          docker run --rm --entrypoint sh -e GODEBUG=fips140=only "$IMAGE" -c '
-            set -e
-            tofu version
-            cd "$(mktemp -d)"
-            printf "terraform {\n  required_providers {\n    solacebroker = { source = \"registry.terraform.io/solaceproducts/solacebroker\" }\n  }\n}\n" > main.tf
-            tofu providers schema -json > /dev/null
-            echo "provider started"'
+        working-directory: service/application/docker
+        run: ./check-fips-image.sh "$IMAGE"
       - name: check-payload
         id: check_payload
         working-directory: service/application/docker
-        run: |
-          go_image=$(sed -n 's/^ARG GO_IMAGE=//p' Dockerfile.fips)
-          base_image=$(sed -n 's/^ARG BASE_IMAGE=//p' Dockerfile.fips)
-          mkdir -p "$RUNNER_TEMP/check-payload"
-          docker run --rm -v "$RUNNER_TEMP/check-payload:/out" -e GOBIN=/out -e CGO_ENABLED=0 "$go_image" \
-            go install -ldflags "-X main.Commit=${CHECK_PAYLOAD_VERSION}" \
-            "github.com/openshift/check-payload@${CHECK_PAYLOAD_COMMIT}"
-          docker export -o "$RUNNER_TEMP/check-payload/image.tar" "$(docker create "$IMAGE")"
-          docker run --rm --user 0 --entrypoint sh -v "$RUNNER_TEMP/check-payload:/cp" "$base_image" -c '
-            mkdir /image && tar -x -f /cp/image.tar -C /image &&
-            /cp/check-payload scan local --path /image --fail-on-warnings --output-file /cp/report.txt'
+        run: ./check-payload.sh "$IMAGE" "$RUNNER_TEMP/check-payload"
       - name: Summary
         if: always()
+        working-directory: service/application/docker
         env:
           BUILD_OUTCOME: ${{ steps.build.outcome }}
           CHECK_PAYLOAD_OUTCOME: ${{ steps.check_payload.outcome }}
         run: |
-          # the FIPS checks' own lines from the build log, without BuildKit's "#<step> <seconds> " prefix, plus the
-          # names of failed checker tests and unittest's FAILED line. A failed test's other "test| " lines are the
-          # checker's sample output, which has FAIL: lines of its own
-          checks=$(sed -E 's/^#[0-9]+ [0-9.]+ //' "$RUNNER_TEMP/fips-build.log" 2>/dev/null |
-            grep -E '^(== |GO-[0-9]+-[0-9]+ |    (allowed|FAIL)|NOTE: |FAIL: |test\| ((FAIL|ERROR): \S+ \(|FAILED \())' || true)
-          case "$BUILD_OUTCOME" in
-            success) status="FIPS checks passed" ;;
-            failure)
-              if grep -q FAIL <<< "$checks"; then status="A FIPS check failed, see below"
-              else status="The build failed, but not in a FIPS check: see the Build FIPS Image log"; fi ;;
-            *) status="Image not built: an earlier step failed" ;;
-          esac
           {
             echo "### FIPS image build"
-            echo "$status"
-            echo '```'
-            echo "${checks:-(no FIPS check output)}"
-            echo '```'
-            echo "### check-payload ${CHECK_PAYLOAD_VERSION}"
-            report="$RUNNER_TEMP/check-payload/report.txt"
-            case "$CHECK_PAYLOAD_OUTCOME" in
-              success) echo "Passed" ;;
-              failure)
-                if [ -s "$report" ]; then echo "Failed, see below and the check-payload log"
-                else echo "Did not finish, see the check-payload log"; fi ;;
-              *) echo "Not run" ;;
-            esac
-            if [ -s "$report" ]; then
-              echo '```'
-              cat "$report"
-              echo '```'
-            fi
+            ./fips-check-summary.sh build "$RUNNER_TEMP/fips-build.log" "$BUILD_OUTCOME"
+            ./fips-check-summary.sh check-payload "$RUNNER_TEMP/check-payload" "$CHECK_PAYLOAD_OUTCOME"
           } >> "$GITHUB_STEP_SUMMARY"

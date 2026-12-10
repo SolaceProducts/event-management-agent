@@ -10,11 +10,18 @@ on:
         description: "Also overwrite the :latest tag. Only enable for stable releases."
         type: boolean
         default: false
+      image:
+        description: "Which image to publish. Run once per image for each release."
+        type: choice
+        options:
+          - event-management-agent
+          - event-management-agent-fips
+        default: event-management-agent
 
 # Only one publish of a given version runs at a time. We never cancel one that's
 # already running — killing a docker push midway can corrupt the upload.
 concurrency:
-  group: publish-dockerhub-${{ inputs.releaseVersion }}
+  group: publish-dockerhub-${{ inputs.image }}-${{ inputs.releaseVersion }}
   cancel-in-progress: false
 
 permissions:
@@ -47,11 +54,21 @@ jobs:
           fi
 
       - name: Configure AWS credentials
+        if: inputs.image == 'event-management-agent'
         uses: aws-actions/configure-aws-credentials@5fd3084fc36e372ff1fff382a39b10d03659f355  # v2.2.0
         with:
           aws-access-key-id: ${{ secrets.EMA_AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.EMA_AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ secrets.EMA_AWS_DEFAULT_REGION }}
+      # The FIPS image uses no stored AWS keys: the same role as publish-fips-image.yaml, through GitHub OIDC
+      # (SolaceDev/maas-pipeline-federation; push and pull on event-management-agent-fips only).
+      - name: Configure AWS credentials (FIPS image)
+        if: inputs.image == 'event-management-agent-fips'
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: arn:aws:iam::868978040651:role/pipeline/solaceproducts-event-management-agent-fips
+          role-session-name: gha-${{ github.repository_id }}-${{ github.run_id }}-${{ github.run_attempt }}
+          aws-region: us-east-1
 
       - name: Login to Amazon ECR
         id: login-ecr
@@ -60,19 +77,18 @@ jobs:
       # Fail early with a clear message if the version isn't in ECR yet — usually
       # means the Release workflow hasn't published it (a raw docker pull failure
       # here would be cryptic).
+      # batch-get-image, not describe-images: the FIPS image's role may only push and pull (ecr:BatchGetImage).
+      # A missing tag is not an error there; it comes back as zero images.
       - name: Verify ECR tag exists
         env:
-          REGION: ${{ secrets.EMA_AWS_DEFAULT_REGION }}
-          REPO: ${{ github.event.repository.name }}
+          REPO: ${{ inputs.image }}
           VERSION: ${{ inputs.releaseVersion }}
         run: |
-          if ! aws ecr describe-images \
-               --repository-name "$REPO" \
-               --image-ids imageTag="$VERSION" \
-               --region "$REGION" \
-               > /dev/null 2>&1; then
-            echo "::error::ECR tag '$REPO:$VERSION' not found in region $REGION."
-            echo "::error::The Release workflow's publish job must run successfully first to create this tag."
+          found=$(aws ecr batch-get-image --repository-name "$REPO" --image-ids imageTag="$VERSION" \
+                    --query 'length(images)' --output text 2>/dev/null || true)
+          if [[ "$found" != "1" ]]; then
+            echo "::error::ECR tag '$REPO:$VERSION' not found in region $AWS_REGION."
+            echo "::error::The Release workflow must create this tag first: its publish job for the regular image, its publish_fips job (or a Publish FIPS Image run) for the FIPS image."
             echo "::error::See: code_bases/ema/deployment/concepts/image-flow.md"
             exit 1
           fi
@@ -81,7 +97,7 @@ jobs:
       - name: Pull image from ECR
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-          REPO: ${{ github.event.repository.name }}
+          REPO: ${{ inputs.image }}
           VERSION: ${{ inputs.releaseVersion }}
         run: |
           ECR_IMAGE="$ECR_REGISTRY/$REPO:$VERSION"
@@ -111,14 +127,13 @@ jobs:
           password: ${{ steps.secrets.outputs.DOCKERHUB_PASS }}
 
       # Warn (don't fail) if this version tag already exists on DockerHub —
-      # re-pushing the same image from ECR is harmless. Note: the "DEST" names
-      # below assume the DockerHub repo matches the GitHub repo name; revisit if
-      # this repo is ever renamed.
+      # re-pushing the same image from ECR is harmless. The ECR and DockerHub
+      # repos share the image's name (solace/<image>).
       - name: Check if :version already published on DockerHub
         id: check-version-exists
         continue-on-error: true
         env:
-          REPO: ${{ github.event.repository.name }}
+          REPO: ${{ inputs.image }}
           VERSION: ${{ inputs.releaseVersion }}
         run: |
           DEST="solace/$REPO:$VERSION"
@@ -132,7 +147,7 @@ jobs:
       - name: Tag and push versioned tag
         id: push-version
         env:
-          REPO: ${{ github.event.repository.name }}
+          REPO: ${{ inputs.image }}
           VERSION: ${{ inputs.releaseVersion }}
         run: |
           DEST="solace/$REPO:$VERSION"
@@ -143,7 +158,7 @@ jobs:
         id: push-latest
         if: ${{ inputs.pushLatest }}
         env:
-          REPO: ${{ github.event.repository.name }}
+          REPO: ${{ inputs.image }}
         run: |
           DEST="solace/$REPO:latest"
           docker tag  "$ECR_IMAGE" "$DEST"
@@ -155,7 +170,7 @@ jobs:
         env:
           VERSION: ${{ inputs.releaseVersion }}
           PUSH_LATEST: ${{ inputs.pushLatest }}
-          REPO: ${{ github.event.repository.name }}
+          REPO: ${{ inputs.image }}
           PUSH_VERSION_OUTCOME: ${{ steps.push-version.outcome || 'not-reached' }}
           PUSH_LATEST_OUTCOME: ${{ steps.push-latest.outcome || 'not-reached' }}
           ALREADY_EXISTED: ${{ steps.check-version-exists.outputs.already_existed }}
