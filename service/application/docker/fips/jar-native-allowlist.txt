@@ -1,0 +1,17 @@
+# Native libraries allowed in the FIPS image's app jar and the jars nested in it. Checked by check-allowlist.py.
+# Native code doesn't go through Java's FIPS provider, and Java's FIPS settings don't stop it, so a library with its
+# own crypto (OpenSSL, BoringSSL, netty-tcnative, Netty's QUIC) would run outside the FIPS modules. check-payload
+# doesn't look inside jars, so this list is the only check on them. Each reason says why the library does no crypto.
+# A library is named by its file name without lib, version and extension: one entry covers its builds for every OS and
+# CPU, and a version bump doesn't touch the list. A new library, or an entry that matches none, fails the build.
+# Format: <library> <one-line reason>. The build log and /opt/ema/fips/jar-native-libs.txt list every entry.
+
+zstd-jni Zstandard compression for the Kafka client (zstd-jni, also bundled in kafka-plugin); no crypto
+lz4-java LZ4 compression for the Kafka client (lz4-java, also bundled in kafka-plugin); no crypto
+snappyjava Snappy compression for the Kafka client (snappy-java, also bundled in kafka-plugin); no crypto
+netty_transport_native_epoll_x86_64 Netty's Linux socket transport (epoll), also bundled in the plugins; sockets only, TLS stays in Java
+netty_resolver_dns_native_macos_x86_64 Netty's macOS DNS resolver, also bundled in the plugins; loads only on macOS
+io_micrometer_shaded_netty_transport_native_epoll_x86_64 Netty epoll shaded in micrometer-registry-statsd (StatsD over UDP); sockets only
+io_micrometer_shaded_netty_transport_native_epoll_aarch_64 Same, for ARM; the FIPS image is amd64 only
+io_micrometer_shaded_netty_resolver_dns_native_macos_x86_64 Netty's macOS DNS resolver shaded in micrometer-registry-statsd; loads only on macOS
+io_micrometer_shaded_netty_resolver_dns_native_macos_aarch_64 Same, for ARM; loads only on macOS
