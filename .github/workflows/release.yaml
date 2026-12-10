@@ -200,6 +200,19 @@ jobs:
       dry_run: ${{ inputs.dry_run }}
     secrets: inherit
 
+  publish_helm_chart:
+    name: Publish Helm Chart
+    needs: publish_fips
+    # Publishes chart <version> of event-management-agent-fips to ghcr.io once the FIPS image is published. Skipped
+    # if the FIPS image job failed; re-run it on its own with publish-helm-chart.yaml's workflow_dispatch for the same
+    # version. On a dry run it lints and packages the chart from the current commit and pushes nothing.
+    if: ${{ needs.publish_fips.result == 'success' }}
+    uses: ./.github/workflows/publish-helm-chart.yaml
+    with:
+      releaseVersion: ${{ github.event.inputs.releaseVersion }}
+      dry_run: ${{ inputs.dry_run }}
+    secrets: inherit
+
   dry-run-summary:
     name: Dry Run Summary
     needs: [release_readiness, maven_release]
@@ -250,5 +263,6 @@ jobs:
             echo "2. **ECR retag** \`$REPO_NAME:main\` → \`$REPO_NAME:$VERSION\`"
             echo "3. **Update Release Manifest DB** with squad=event-portal, version=$VERSION, sha=${{ github.sha }}"
             echo "4. **FIPS image**: build from the released jar, Prisma scan + Guardian gate, push \`$REPO_NAME-fips:$VERSION\` to ECR (on this dry run, the Publish FIPS Image job builds and checks it from this commit: see that job's result)"
+            echo "5. **FIPS Helm chart**: package from tag \`$TAG\`, push chart \`$VERSION\` of \`$REPO_NAME-fips\` to \`oci://ghcr.io/solaceproducts/charts\` (on this dry run, the Publish Helm Chart job lints and packages it from this commit and checks ghcr.io: see that job's result)"
           } >> "$GITHUB_STEP_SUMMARY"
           echo "::warning::DRY RUN — publish job skipped. See workflow run summary for details."
