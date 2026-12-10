@@ -234,6 +234,7 @@ jobs:
           SONARQUBE_PROJECT_MAIN_BRANCH: "main"
           SONARQUBE_QUERY_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+          GHCR_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if [[ -z "$SONAR_HOST_URL" ]]; then
@@ -246,7 +247,7 @@ jobs:
           DOCKER_CONFIG=$(mktemp -d "${RUNNER_TEMP}/docker-config.XXXXXX")
           export DOCKER_CONFIG
           trap 'docker logout ghcr.io > /dev/null 2>&1 || true; rm -rf "${DOCKER_CONFIG}"' EXIT
-          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker run --rm \
             -e SONARQUBE_PROJECT_KEY \
             -e SONARQUBE_PROJECT_MAIN_BRANCH \

@@ -18,7 +18,7 @@ The image keeps a copy of the record at `/opt/ema/fips/fips-modules.toml`.
 
 ## What the build checks
 
-Each check fails the build. All run in `Dockerfile.fips` unless the table says otherwise.
+Each check fails the build. All run in `Dockerfile.fips` unless the table says otherwise; the scripts in `..` run after the build, on every PR that changes the image and on every release.
 
 | Check | Fails when | File |
 | --- | --- | --- |
@@ -27,9 +27,9 @@ Each check fails the build. All run in `Dockerfile.fips` unless the table says o
 | OpenTofu crypto outside the Go module | OpenTofu compiles in a crypto package that isn't on the list, or a listed one is gone | `opentofu-crypto-allowlist.txt` |
 | Known Go vulnerabilities | `govulncheck` finds a vulnerability that isn't on the list, or a listed one no longer matches | `govulncheck-allowlist.txt` |
 | Native code in the app jar | The app jar, or a jar or zip nested in it, has a native library that isn't on the list, or a listed one is gone | `jar-native-allowlist.txt` |
-| Image packages | The built image's packages differ from the base image's, which the FIPS modules check read, or a file of a module's package changed (`rpm -V`) | `.github/workflows/build-fips-image.yaml` |
-| OS release, OpenSSL use and Go builds | Red Hat's `check-payload` finds a problem in the built image | `.github/workflows/build-fips-image.yaml` |
-| Go binaries start in FIPS-only mode | `tofu` or the provider fails to start with `GODEBUG=fips140=only` | `.github/workflows/build-fips-image.yaml` |
+| Image packages | The built image's packages differ from the base image's, which the FIPS modules check read, or a file of a module's package changed (`rpm -V`) | `check-fips-image.sh` |
+| OS release, OpenSSL use and Go builds | Red Hat's `check-payload` finds a problem in the built image | `check-payload.sh` |
+| Go binaries start in FIPS-only mode | `tofu` or the provider fails to start with `GODEBUG=fips140=only` | `check-fips-image.sh` |
 
 `check-allowlist.py` runs the list and record checks; its tests (`test_check_allowlist.py`) run first in every build.
 

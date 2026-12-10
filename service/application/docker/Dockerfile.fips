@@ -29,8 +29,8 @@ ARG SOLACE_PROVIDER_ZIP_SHA256=c0ef6c2f13e4f1f6da4e91b932ee4f33cf9abf2f6cbf835b8
 ARG SOLACE_PROVIDER_KEY_FINGERPRINT=8734A47D655E82DC1D07DED3F28E4961FF5F7418
 
 # The base image's package list and the libraries named in fips/fips-modules.toml, for the FIPS module check in the
-# build stage. The final stage is this base image and installs no packages, so they are the image's; the workflow
-# checks that the built image's packages are the base image's. A library that isn't copied fails the check.
+# build stage. The final stage is this base image and installs no packages, so they are the image's; after the build,
+# check-fips-image.sh checks that. A library that isn't copied fails the module check.
 FROM ${BASE_IMAGE} AS os-modules
 COPY fips/fips-modules.toml /tmp/fips-modules.toml
 RUN mkdir -p /tmp/os/root && \
