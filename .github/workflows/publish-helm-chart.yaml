@@ -1,0 +1,119 @@
+name: Publish Helm Chart
+# Packages the FIPS EMA Helm chart from a release tag and pushes it to
+# ghcr.io/solaceproducts/charts/event-management-agent-fips. The chart version and its appVersion are both the EMA
+# version: chart 1.9.13 installs EMA 1.9.13. helm package sets them, so nothing is committed or tagged.
+# Meant to be called by release.yaml after the FIPS image is published. Run it by hand to publish the chart for a
+# version that is already released (for example after this job failed in the release run).
+# A published chart version is never overwritten: a fix to the chart alone ships with the next EMA release.
+# A dry run lints and packages the current commit and checks ghcr.io (read-only), but pushes nothing.
+on:
+  workflow_call:
+    inputs:
+      releaseVersion:
+        description: "Released version, X.Y.Z"
+        type: string
+        required: true
+      dry_run:
+        description: "Lint and package the chart from the current commit and check ghcr.io; push nothing"
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      releaseVersion:
+        description: "Released version, X.Y.Z, 1.9.13 or later (tag vX.Y.Z must exist; older tags have no chart). Its FIPS image must be on registry.solace.com for customers to install it: this workflow can't check that."
+        required: true
+        default: "A.B.C"
+      dry_run:
+        description: "Lint and package the chart from the current commit and check ghcr.io; push nothing"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish_helm_chart:
+    name: Publish Helm Chart
+    runs-on: ubuntu-latest
+    environment: prod          # approval gate, as for the image publish
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write          # push to ghcr.io with GITHUB_TOKEN
+    # One publish of a given version at a time, whether called by release.yaml or run by hand.
+    concurrency:
+      group: publish-helm-chart-${{ inputs.releaseVersion }}
+      cancel-in-progress: false
+    env:
+      VERSION: ${{ inputs.releaseVersion }}
+      DRY_RUN: ${{ inputs.dry_run == true }}
+      CHART: charts/event-management-agent-fips
+      OCI_REPO: oci://ghcr.io/solaceproducts/charts
+    steps:
+      - name: Validate releaseVersion and branch
+        run: |
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::releaseVersion='$VERSION' is not a clean X.Y.Z version."
+            exit 1
+          fi
+          if [[ "$DRY_RUN" != "true" && "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "::error::Run this workflow from main, not $GITHUB_REF."
+            exit 1
+          fi
+
+      # A real run packages the chart from the release tag; a dry run has no tag, so it packages the current commit.
+      - uses: actions/checkout@f43a0e5ff2bd294095638e18286ca9a3d1956744 # v3.6.0
+        with:
+          ref: ${{ inputs.dry_run == true && github.sha || format('v{0}', inputs.releaseVersion) }}
+          persist-credentials: false
+
+      - name: Lint and package
+        run: |
+          if [[ ! -d "$CHART" ]]; then
+            echo "::error::$CHART is missing at this commit. The first release with the chart is 1.9.13."
+            exit 1
+          fi
+          helm lint --strict "$CHART"
+          helm lint --strict "$CHART" -f "$CHART/ci/test-values.yaml"
+          helm package "$CHART" --version "$VERSION" --app-version "$VERSION" --destination /tmp/chart
+          helm show chart "/tmp/chart/event-management-agent-fips-$VERSION.tgz" | tee /tmp/chart/Chart.yaml
+          grep -qx "version: $VERSION" /tmp/chart/Chart.yaml
+          grep -qx "appVersion: $VERSION" /tmp/chart/Chart.yaml
+
+      - name: Log in to ghcr.io
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GH_TOKEN" | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+      # Runs in dry runs too, so a dry run shows how ghcr.io answers this job's token before a real release.
+      - name: Check the chart version is not published yet
+        run: |
+          if out=$(helm show chart "$OCI_REPO/event-management-agent-fips" --version "$VERSION" 2>&1); then
+            msg="Chart $VERSION is already on ghcr.io. A published chart version is never overwritten."
+            if [[ "$DRY_RUN" == "true" ]]; then
+              echo "::warning::$msg"
+              exit 0
+            fi
+            echo "::error::$msg"
+            exit 1
+          fi
+          if ! grep -q "not found" <<< "$out"; then
+            echo "$out"
+            echo "::error::Couldn't check whether chart $VERSION is already on ghcr.io. If ghcr.io says denied, the token can't read the package."
+            exit 1
+          fi
+          echo "Chart $VERSION is not on ghcr.io yet."
+
+      - name: Push
+        if: env.DRY_RUN != 'true'
+        run: |
+          helm push "/tmp/chart/event-management-agent-fips-$VERSION.tgz" "$OCI_REPO"
+          echo "Published $OCI_REPO/event-management-agent-fips:$VERSION"
+          echo "::notice::If this is the first release, check that the package is public: https://github.com/orgs/SolaceProducts/packages?repo_name=event-management-agent"
+
+      - name: Dry run summary
+        if: env.DRY_RUN == 'true'
+        run: |
+          echo "::warning::DRY RUN: nothing was published. The ghcr.io check above did run."
+          echo "A real run would push event-management-agent-fips-$VERSION.tgz (version and appVersion $VERSION),"
+          echo "packaged from tag v$VERSION, to $OCI_REPO."

@@ -1,0 +1,15 @@
+apiVersion: v2
+name: event-management-agent-fips
+description: Self-managed FIPS Event Management Agent (EMA) for Event Portal
+type: application
+# The chart version and appVersion (the FIPS EMA image tag used when image.tag is empty) are both the EMA version.
+# The release sets them when it packages the chart (publish-helm-chart.yaml), so you don't change them here: these
+# values are used only by the PR checks and local installs. The first FIPS image is 1.9.13.
+version: 1.9.13
+appVersion: "1.9.13"
+home: https://github.com/SolaceProducts/event-management-agent
+sources:
+  - https://github.com/SolaceProducts/event-management-agent
+maintainers:
+  - name: Solace
+    url: https://solace.com

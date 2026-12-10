@@ -1,0 +1,17 @@
+# Used by the Helm Chart workflow: every optional block filled in.
+image:
+  tag: 1.9.13
+sempPasswords:
+  brokers:
+    - mybroker
+    - other_broker
+extraEnv:
+  - name: SOLACE_PROXY_PASSWORD
+    valueFrom:
+      secretKeyRef:
+        name: ema-proxy
+        key: password
+nodeSelector:
+  example.com/fips: "true"
+podLabels:
+  team: platform
