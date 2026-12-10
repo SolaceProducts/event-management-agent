@@ -84,6 +84,23 @@ jobs:
             printf "terraform {\n  required_providers {\n    solacebroker = { source = \"registry.terraform.io/solaceproducts/solacebroker\" }\n  }\n}\n" > main.tf
             tofu providers schema -json > /dev/null
             echo "provider started"'
+      - name: Check Java FIPS Settings
+        # The runner isn't a FIPS node, so Java isn't in FIPS mode here: this checks the settings Java reads, not FIPS
+        # mode or strict mode (the build checks the strict-mode file). It runs the image's own start command;
+        # -version in JAVA_OPTS makes Java print its settings and stop before EMA starts.
+        run: |
+          out=$(docker run --rm -e JAVA_OPTS="-XshowSettings:all -XX:+PrintFlagsFinal -version" "$IMAGE" 2>&1)
+          failed=0
+          grep -qE '^ +jdk\.tls\.namedGroups = secp256r1,secp384r1$' <<< "$out" ||
+            { echo "FAIL: jdk.tls.namedGroups is not secp256r1,secp384r1" >&2; failed=1; }
+          grep -qE '^ +double MaxRAMPercentage += 70\.0+ ' <<< "$out" ||
+            { echo "FAIL: MaxRAMPercentage is not 70" >&2; failed=1; }
+          # the FIPS crypto policy disables ChaCha20, so Java offers no ChaCha20 suite if it reads the policy
+          grep -q 'TLS_AES_256_GCM_SHA384' <<< "$out" ||
+            { echo "FAIL: no TLS cipher suite list in Java's output" >&2; failed=1; }
+          if grep -q 'CHACHA20' <<< "$out"; then echo "FAIL: Java offers ChaCha20, so the FIPS crypto policy is not in effect" >&2; failed=1; fi
+          [ "$failed" = 0 ] || { printf '%s\n' "$out"; exit 1; }
+          echo "Java FIPS settings OK"
       - name: check-payload
         id: check_payload
         working-directory: service/application/docker
