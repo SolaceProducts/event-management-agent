@@ -3,6 +3,7 @@
 # - base image: UBI 9 with Red Hat OpenJDK 25, which uses the operating system's FIPS crypto in FIPS mode
 # - OpenTofu: built here from its release tag with the Go FIPS 140-3 module (GOFIPS140)
 # - Solace provider: the provider's FIPS build, downloaded from its GitHub release
+# - Java: the FIPS crypto policy, strict mode and the TLS group limit (see the Java FIPS settings step and ENTRYPOINT)
 # The build fails unless both Go binaries carry exactly the Go FIPS module and Go version set below, and unless every
 # known vulnerability and every OpenTofu crypto package the check below finds is on an allowlist in fips/. That check
 # finds crypto by package path, so crypto in a module it doesn't name can still get in (see the crypto step).
@@ -161,6 +162,34 @@ RUN useradd -m -g 0 $EMA_USER && \
     chown -R $EMA_USER:0 /opt/ema/ && \
     chmod -R g=u $HOME
 
+# Java FIPS settings. Red Hat OpenJDK switches to FIPS mode by itself on a FIPS node (the kernel reports
+# /proc/sys/crypto/fips_enabled=1); on any other node it runs as a regular JDK, so this image isn't FIPS there.
+# - FIPS crypto policy: set here, because the container runtime doesn't reliably switch it on a FIPS node. Java reads
+#   its disabled algorithms from it (no ChaCha20, x25519 or SHA-1 certificates), on any node.
+# - Strict mode: NSS's FIPS slot also implements algorithms FIPS doesn't approve, and Java's FIPS provider offers
+#   whatever the slot reports, so MD5, DES and RC4 work on a FIPS node unless the provider's configuration disables
+#   them. The list is the one maas-hosted-fleet's and the MCA's FIPS images use. Java reads this file only in FIPS
+#   mode. The unmodified configuration is kept, and
+#     -Djava.security.properties=/usr/lib/jvm/java-25-openjdk/conf/security/redhat/permissive.properties
+#   in JAVA_OPTS switches back to it.
+#   The checks fail the build unless "disabledMechanisms = {" and the closing "}" each stand on their own line: with
+#   the brace on the last mechanism's line, Java silently drops the FIPS provider.
+RUN update-crypto-policies --set FIPS && \
+    [ "$(update-crypto-policies --show)" = FIPS ] && \
+    dir="$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")/conf/security/redhat" && \
+    cp "$dir/SunPKCS11-FIPS.cfg" "$dir/SunPKCS11-FIPS-permissive.cfg" && \
+    echo "security.provider.1=SunPKCS11 \${java.home}/conf/security/redhat/SunPKCS11-FIPS-permissive.cfg" \
+      > "$dir/permissive.properties" && \
+    printf '\ndisabledMechanisms = {\n%s\n}\n' "$(printf '  %s\n' \
+      CKM_MD2 CKM_MD2_RSA_PKCS CKM_MD5 CKM_MD5_HMAC CKM_MD5_RSA_PKCS \
+      CKM_DES_KEY_GEN CKM_DES_ECB CKM_DES_CBC CKM_DES_CBC_PAD \
+      CKM_DES2_KEY_GEN CKM_DES3_KEY_GEN CKM_DES3_ECB CKM_DES3_CBC CKM_DES3_CBC_PAD \
+      CKM_RC2_KEY_GEN CKM_RC2_ECB CKM_RC2_CBC CKM_RC2_CBC_PAD \
+      CKM_RC4_KEY_GEN CKM_RC4)" >> "$dir/SunPKCS11-FIPS.cfg" && \
+    grep -qx 'disabledMechanisms = {' "$dir/SunPKCS11-FIPS.cfg" && \
+    grep -qx '}' "$dir/SunPKCS11-FIPS.cfg" && \
+    [ "$(grep -c '^  CKM_' "$dir/SunPKCS11-FIPS.cfg")" = 20 ]
+
 WORKDIR /opt/ema
 
 COPY --from=gofips /out/bin/tofu /usr/local/bin/tofu
@@ -196,4 +225,9 @@ USER $EMA_USER
 ARG JAR_FILE
 ADD ${JAR_FILE} app.jar
 
-ENTRYPOINT [ "sh", "-c", "java $JAVA_OPTS -Djava.security.egd=file:/dev/./urandom -jar /opt/ema/app.jar $CMD_LINE_ARGS --spring.config.location=file:/config/ema.yml"]
+# Before $JAVA_OPTS, so a customer's JAVA_OPTS adds to them, and can still override them:
+# - jdk.tls.namedGroups: Java 25's default TLS groups start with X25519MLKEM768, which Java can't generate in FIPS
+#   mode, and Java then fails every TLS connection instead of falling back to P-256
+# - MaxRAMPercentage: heap = 70% of the container's memory limit (Java's default is 25%); the rest is for Java's
+#   other memory and for OpenTofu and the provider during a config push
+ENTRYPOINT [ "sh", "-c", "java -Djdk.tls.namedGroups=secp256r1,secp384r1 -XX:MaxRAMPercentage=70 $JAVA_OPTS -Djava.security.egd=file:/dev/./urandom -jar /opt/ema/app.jar $CMD_LINE_ARGS --spring.config.location=file:/config/ema.yml"]
