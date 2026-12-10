@@ -1,0 +1,67 @@
+# The FIPS 140-3 modules in the FIPS image. The build checks the image against this record (check-allowlist.py
+# fips-modules) and fails on any difference, so a base image or Go bump that changes a module stops there until
+# someone checks the new version against the module's certificate and updates this file.
+#
+# Every module:
+#   name               module name on its CMVP certificate
+#   cmvp               certificate number: https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/<cmvp>
+#   certified_version  module version the certificate covers (on the certificate, or for Red Hat's modules on
+#                      https://access.redhat.com/compliance/fips)
+#   version            module version in the image. The build prints a NOTE when it differs from certified_version
+#   used_by            what in the image uses the module
+# OS modules:
+#   library            the module's library in the image; the build reads the version it reports
+#   packages           RPM name = "version-release.arch" installed in the image. Every package in the image that holds
+#                      one of Red Hat's FIPS modules must be in one module's packages
+# Go module:
+#   gofips140          the binaries' GOFIPS140 build setting, which selects the module version
+#   binaries           Go binaries built with it (file name without _v<version>); every Go binary in the image is here
+#   arch               the binaries' GOARCH
+#
+# Certificates and versions last checked: 2026-12-10.
+
+[[module]]
+name = "Red Hat Enterprise Linux 9 NSS Cryptographic Module"
+cmvp = 5022
+certified_version = "3.90.0-4408e3bb8a34af3a"
+version = "3.124.0-2ae07630ada8a097"
+used_by = "Java: in FIPS mode, Red Hat OpenJDK's SunPKCS11-FIPS provider does the JVM's crypto through this module"
+library = "/usr/lib64/libsoftokn3.so"
+packages = { nss-softokn = "3.124.0-5.el9_6.x86_64", nss-softokn-freebl = "3.124.0-5.el9_6.x86_64" }
+
+[[module]]
+name = "Red Hat Enterprise Linux 9 - OpenSSL FIPS Provider"
+cmvp = 5573
+certified_version = "3.0.7-395c1a240fbfffd8"
+version = "3.0.7-cda111b5812c30d4"
+used_by = "The operating system's OpenSSL in FIPS mode. EMA doesn't use it: Java uses NSS, and the Go binaries the Go module"
+library = "/usr/lib64/ossl-modules/fips.so"
+packages = { openssl-fips-provider = "3.0.7-11.el9_8.x86_64", openssl-fips-provider-so = "3.0.7-11.el9_8.x86_64" }
+
+[[module]]
+name = "Red Hat Enterprise Linux 9 gnutls"
+cmvp = 4846
+certified_version = "3.7.6-074d015ce201f434"
+version = "3.8.10-c3f32b6421fd38f7"
+used_by = "Operating system libraries (cups-libs, glib2, gnupg2). EMA doesn't use it: Java uses NSS, and the Go binaries the Go module"
+library = "/usr/lib64/libgnutls.so.30"
+packages = { gnutls = "3.8.10-9.el9_8.x86_64", nettle = "3.10.1-1.el9.x86_64" }
+
+[[module]]
+name = "Red Hat Enterprise Linux 9 libgcrypt"
+cmvp = 5366
+certified_version = "1.10.0-8b6840b590cedd43"
+version = "1.10.0-b861b5249d5fa1ea"
+used_by = "Operating system libraries (gnupg2, systemd-libs). EMA doesn't use it: Java uses NSS, and the Go binaries the Go module"
+library = "/usr/lib64/libgcrypt.so.20"
+packages = { libgcrypt = "1.10.0-13.el9_8.x86_64" }
+
+[[module]]
+name = "Go Cryptographic Module"
+cmvp = 5247
+certified_version = "v1.0.0"
+version = "v1.0.0"
+used_by = "OpenTofu and the Solace broker provider, which run config push"
+gofips140 = "v1.0.0-c2097c7c"
+binaries = ["tofu", "terraform-provider-solacebroker"]
+arch = "amd64"
