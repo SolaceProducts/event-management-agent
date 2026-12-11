@@ -20,13 +20,13 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 import static java.util.stream.Collectors.toCollection;
@@ -41,7 +41,7 @@ public class MessagingServiceDelegateServiceImpl implements MessagingServiceDele
     private final ServiceAssociationsRepository serviceAssociationsRepository;
     private final MessagingServiceEntityToEventConverter entityToEventConverter;
     private final MessagingServiceEventToEntityConverter eventToEntityConverter;
-    private final Map<String, Object> messagingServiceClients;
+    private final Map<String, CachedClient> messagingServiceClients;
     private final EventPortalProperties eventPortalProperties;
 
 
@@ -55,7 +55,7 @@ public class MessagingServiceDelegateServiceImpl implements MessagingServiceDele
         this.entityToEventConverter = entityToEventConverter;
         this.eventToEntityConverter = eventToEntityConverter;
         this.serviceAssociationsRepository = serviceAssociationsRepository;
-        messagingServiceClients = new HashMap<>();
+        messagingServiceClients = new ConcurrentHashMap<>();
         this.eventPortalProperties = eventPortalProperties;
     }
 
@@ -124,6 +124,11 @@ public class MessagingServiceDelegateServiceImpl implements MessagingServiceDele
     /**
      * Retrieves a Client Connection for a specific Messaging Service. This will use the stored Connection Details
      * to create the Client Connection.
+     * <p>
+     * Clients are cached per Messaging Service, but only for as long as the stored Connection Details stay the same.
+     * In cloud-managed mode every scan or config push command carries the latest connection details (URL,
+     * credentials, message VPN) and upserts them before this is called, so a cached client built from older details
+     * must be replaced rather than reused (DATAGO-166635).
      *
      * @param messagingServiceId The Messaging Service ID.
      * @param <T>                The Type of the Connection Client being created.
@@ -137,39 +142,55 @@ public class MessagingServiceDelegateServiceImpl implements MessagingServiceDele
 
         MessagingServiceEntity messagingServiceEntity = getMessagingServiceById(messagingServiceId);
 
-        // Get the Messaging Service type.
-        String type = messagingServiceEntity.getType();
-
-        if (messagingServiceClients.containsKey(messagingServiceId)) {
-            return (T) messagingServiceClients.get(messagingServiceId);
-        } else if (MessagingServiceTypeConfig.getMessagingServiceManagers().containsKey(type)) {
-            // Attempt to retrieve the Messaging Service Manager for this type of Messaging Service. If it is found,
-            // we will attempt to create a Connection Client.
-            MessagingServiceClientManager<?> clientManager =
-                    MessagingServiceTypeConfig.getMessagingServiceManagers().get(type);
-
-            MessagingServiceEvent messagingServiceEvent = entityToEventConverter.convert(messagingServiceEntity);
-            ConnectionDetailsEvent connectionDetailsEvent = messagingServiceEvent.getConnectionDetails().stream()
-                    .findFirst()
-                    .orElseThrow(() -> {
-                        String message = String.format("Could not find connection details for [%s] messaging service with name: [%s], id: [%s].",
-                                messagingServiceEntity.getType(),
-                                messagingServiceEntity.getName(),
-                                messagingServiceId);
-                        log.error(message);
-                        return new NoSuchElementException(message);
-                    });
-
-            connectionDetailsEvent.setSkipTlsVerify(eventPortalProperties.getSkipTlsVerify());
-            T messagingServiceClient = (T) clientManager.getClient(connectionDetailsEvent);
-            messagingServiceClients.put(messagingServiceId, messagingServiceClient);
-
-            return messagingServiceClient;
-        } else {
+        // Attempt to retrieve the Messaging Service Manager for this type of Messaging Service. If it is found,
+        // we will attempt to create (or reuse) a Connection Client.
+        MessagingServiceClientManager<?> clientManager =
+                MessagingServiceTypeConfig.getMessagingServiceManagers().get(messagingServiceEntity.getType());
+        if (clientManager == null) {
             String message = String.format("Could not retrieve or create the messaging service client for [%s].", messagingServiceId);
             log.error(message);
             throw new RuntimeException(message);
         }
+
+        MessagingServiceEvent messagingServiceEvent = entityToEventConverter.convert(messagingServiceEntity);
+        ConnectionDetailsEvent connectionDetailsEvent = messagingServiceEvent.getConnectionDetails().stream()
+                .findFirst()
+                .orElseThrow(() -> {
+                    String message = String.format("Could not find connection details for [%s] messaging service with name: [%s], id: [%s].",
+                            messagingServiceEntity.getType(),
+                            messagingServiceEntity.getName(),
+                            messagingServiceId);
+                    log.error(message);
+                    return new NoSuchElementException(message);
+                });
+        connectionDetailsEvent.setSkipTlsVerify(eventPortalProperties.getSkipTlsVerify());
+
+        String fingerprint = ConnectionDetailsFingerprint.compute(connectionDetailsEvent);
+        CachedClient cachedClient = messagingServiceClients.compute(messagingServiceId, (id, existing) -> {
+            if (existing != null && existing.fingerprint().equals(fingerprint)) {
+                return existing;
+            }
+            if (existing != null) {
+                // The previous client is not closed: another scan may still be using it. Solace SEMP clients
+                // hold no resources that need closing.
+                log.info("Connection details for messaging service [{}] changed. Replacing the cached client. "
+                                + "Previous URL: [{}], new URL: [{}].",
+                        id, existing.url(), ConnectionDetailsFingerprint.redactUrl(connectionDetailsEvent.getUrl()));
+            }
+            return new CachedClient(clientManager.getClient(connectionDetailsEvent), fingerprint,
+                    ConnectionDetailsFingerprint.redactUrl(connectionDetailsEvent.getUrl()));
+        });
+        return (T) cachedClient.client();
+    }
+
+    /**
+     * A cached client and the connection details it was built from.
+     *
+     * @param client      The client.
+     * @param fingerprint {@link ConnectionDetailsFingerprint} of the connection details used to build the client.
+     * @param url         The connection URL used to build the client, safe to log.
+     */
+    private record CachedClient(Object client, String fingerprint, String url) {
     }
 
     @Transactional
