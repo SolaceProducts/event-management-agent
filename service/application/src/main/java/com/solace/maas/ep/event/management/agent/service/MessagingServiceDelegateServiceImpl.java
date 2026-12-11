@@ -2,6 +2,7 @@ package com.solace.maas.ep.event.management.agent.service;
 
 import com.solace.maas.ep.event.management.agent.config.MessagingServicePluginProperties;
 import com.solace.maas.ep.event.management.agent.config.eventPortal.EventPortalProperties;
+import com.solace.maas.ep.event.management.agent.config.plugin.enumeration.MessagingServiceType;
 import com.solace.maas.ep.event.management.agent.event.MessagingServiceEvent;
 import com.solace.maas.ep.event.management.agent.plugin.config.MessagingServiceTypeConfig;
 import com.solace.maas.ep.event.management.agent.plugin.manager.client.MessagingServiceClientManager;
@@ -12,21 +13,27 @@ import com.solace.maas.ep.event.management.agent.repository.messagingservice.Ser
 import com.solace.maas.ep.event.management.agent.repository.model.mesagingservice.MessagingServiceEntity;
 import com.solace.maas.ep.event.management.agent.repository.model.mesagingservice.ServiceAssociationsCompositeKey;
 import com.solace.maas.ep.event.management.agent.repository.model.mesagingservice.ServiceAssociationsEntity;
+import jakarta.annotation.PreDestroy;
 import jakarta.transaction.Transactional;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.ObjectUtils;
+import org.apache.kafka.clients.admin.Admin;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import static java.util.stream.Collectors.toCollection;
@@ -37,11 +44,24 @@ import static java.util.stream.Collectors.toCollection;
 @Slf4j
 @Service
 public class MessagingServiceDelegateServiceImpl implements MessagingServiceDelegateService {
+    /**
+     * How long a replaced client stays open, so scans that started before the replacement can finish with it.
+     */
+    private static final Duration RETIRED_CLIENT_CLOSE_DELAY = Duration.ofMinutes(10);
+    private static final Duration RETIRED_KAFKA_ADMIN_CLOSE_TIMEOUT = Duration.ofSeconds(30);
+
+    private final ScheduledExecutorService retiredClientCloser = Executors.newSingleThreadScheduledExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "retired-messaging-service-client-closer");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private Duration retiredClientCloseDelay = RETIRED_CLIENT_CLOSE_DELAY;
+
     private final MessagingServiceRepository repository;
     private final ServiceAssociationsRepository serviceAssociationsRepository;
     private final MessagingServiceEntityToEventConverter entityToEventConverter;
     private final MessagingServiceEventToEntityConverter eventToEntityConverter;
-    private final Map<String, Object> messagingServiceClients;
+    private final Map<String, CachedClient> messagingServiceClients;
     private final EventPortalProperties eventPortalProperties;
 
 
@@ -55,7 +75,7 @@ public class MessagingServiceDelegateServiceImpl implements MessagingServiceDele
         this.entityToEventConverter = entityToEventConverter;
         this.eventToEntityConverter = eventToEntityConverter;
         this.serviceAssociationsRepository = serviceAssociationsRepository;
-        messagingServiceClients = new HashMap<>();
+        messagingServiceClients = new ConcurrentHashMap<>();
         this.eventPortalProperties = eventPortalProperties;
     }
 
@@ -137,39 +157,90 @@ public class MessagingServiceDelegateServiceImpl implements MessagingServiceDele
 
         MessagingServiceEntity messagingServiceEntity = getMessagingServiceById(messagingServiceId);
 
-        // Get the Messaging Service type.
-        String type = messagingServiceEntity.getType();
-
-        if (messagingServiceClients.containsKey(messagingServiceId)) {
-            return (T) messagingServiceClients.get(messagingServiceId);
-        } else if (MessagingServiceTypeConfig.getMessagingServiceManagers().containsKey(type)) {
-            // Attempt to retrieve the Messaging Service Manager for this type of Messaging Service. If it is found,
-            // we will attempt to create a Connection Client.
-            MessagingServiceClientManager<?> clientManager =
-                    MessagingServiceTypeConfig.getMessagingServiceManagers().get(type);
-
-            MessagingServiceEvent messagingServiceEvent = entityToEventConverter.convert(messagingServiceEntity);
-            ConnectionDetailsEvent connectionDetailsEvent = messagingServiceEvent.getConnectionDetails().stream()
-                    .findFirst()
-                    .orElseThrow(() -> {
-                        String message = String.format("Could not find connection details for [%s] messaging service with name: [%s], id: [%s].",
-                                messagingServiceEntity.getType(),
-                                messagingServiceEntity.getName(),
-                                messagingServiceId);
-                        log.error(message);
-                        return new NoSuchElementException(message);
-                    });
-
-            connectionDetailsEvent.setSkipTlsVerify(eventPortalProperties.getSkipTlsVerify());
-            T messagingServiceClient = (T) clientManager.getClient(connectionDetailsEvent);
-            messagingServiceClients.put(messagingServiceId, messagingServiceClient);
-
-            return messagingServiceClient;
-        } else {
+        // Attempt to retrieve the Messaging Service Manager for this type of Messaging Service. If it is found,
+        // we will attempt to create (or reuse) a Connection Client.
+        MessagingServiceClientManager<?> clientManager =
+                MessagingServiceTypeConfig.getMessagingServiceManagers().get(messagingServiceEntity.getType());
+        if (clientManager == null) {
             String message = String.format("Could not retrieve or create the messaging service client for [%s].", messagingServiceId);
             log.error(message);
-            throw new RuntimeException(message);
+            throw new IllegalStateException(message);
         }
+
+        MessagingServiceEvent messagingServiceEvent = entityToEventConverter.convert(messagingServiceEntity);
+        ConnectionDetailsEvent connectionDetailsEvent = messagingServiceEvent.getConnectionDetails().stream()
+                .findFirst()
+                .orElseThrow(() -> {
+                    String message = String.format("Could not find connection details for [%s] messaging service with name: [%s], id: [%s].",
+                            messagingServiceEntity.getType(),
+                            messagingServiceEntity.getName(),
+                            messagingServiceId);
+                    log.error(message);
+                    return new NoSuchElementException(message);
+                });
+        connectionDetailsEvent.setSkipTlsVerify(eventPortalProperties.getSkipTlsVerify());
+
+        String fingerprint = ConnectionDetailsFingerprint.compute(connectionDetailsEvent);
+        CachedClient cachedClient = messagingServiceClients.compute(messagingServiceId, (id, existing) -> {
+            if (existing != null && existing.fingerprint().equals(fingerprint)) {
+                return existing;
+            }
+            if (existing != null) {
+                retire(id, messagingServiceEntity.getType(), existing,
+                        ConnectionDetailsFingerprint.redactUrl(connectionDetailsEvent.getUrl()));
+            }
+            return new CachedClient(clientManager.getClient(connectionDetailsEvent), fingerprint,
+                    ConnectionDetailsFingerprint.redactUrl(connectionDetailsEvent.getUrl()));
+        });
+        return (T) cachedClient.client();
+    }
+
+    @SuppressWarnings("PMD.CloseResource")
+    private void retire(String messagingServiceId, String type, CachedClient existing, String newUrl) {
+        log.info("Connection details for messaging service [{}] changed. Replacing the cached client. "
+                        + "Previous URL: [{}], new URL: [{}].",
+                messagingServiceId, existing.url(), newUrl);
+
+        if (!MessagingServiceType.SOLACE.name().equals(type)) {
+            // Only Solace connection details are updated at runtime (from scan and config push commands). Other
+            // types are loaded once from static configuration, so a replacement here is unexpected.
+            log.warn("Replaced the cached [{}] client for messaging service [{}]. Only Solace connection details are "
+                    + "expected to change while the EMA is running.", type, messagingServiceId);
+        }
+
+        if (existing.client() instanceof AutoCloseable closeable) {
+            log.info("The previous [{}] client for messaging service [{}] will be closed in [{}].",
+                    type, messagingServiceId, retiredClientCloseDelay);
+            retiredClientCloser.schedule(() -> closeQuietly(messagingServiceId, closeable),
+                    retiredClientCloseDelay.toMillis(), TimeUnit.MILLISECONDS);
+        }
+    }
+
+    @SuppressWarnings("PMD.CloseResource")
+    private static void closeQuietly(String messagingServiceId, AutoCloseable client) {
+        try {
+            if (client instanceof Admin admin) {
+                // Admin.close() with no timeout can wait indefinitely for pending requests.
+                admin.close(RETIRED_KAFKA_ADMIN_CLOSE_TIMEOUT);
+            } else {
+                client.close();
+            }
+            log.debug("Closed the previous client for messaging service [{}].", messagingServiceId);
+        } catch (Exception e) {
+            log.warn("Could not close the previous client for messaging service [{}].", messagingServiceId, e);
+        }
+    }
+
+    @PreDestroy
+    void shutdownRetiredClientCloser() {
+        retiredClientCloser.shutdownNow();
+    }
+
+    void setRetiredClientCloseDelay(Duration retiredClientCloseDelay) {
+        this.retiredClientCloseDelay = retiredClientCloseDelay;
+    }
+
+    private record CachedClient(Object client, String fingerprint, String url) {
     }
 
     @Transactional

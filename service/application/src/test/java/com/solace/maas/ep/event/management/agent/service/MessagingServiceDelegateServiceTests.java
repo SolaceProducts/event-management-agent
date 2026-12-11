@@ -1,5 +1,9 @@
 package com.solace.maas.ep.event.management.agent.service;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.solace.maas.ep.event.management.agent.TestConfig;
 import com.solace.maas.ep.event.management.agent.config.MessagingServicePluginProperties;
 import com.solace.maas.ep.event.management.agent.config.eventPortal.EventPortalProperties;
@@ -16,6 +20,7 @@ import com.solace.maas.ep.event.management.agent.repository.messagingservice.Mes
 import com.solace.maas.ep.event.management.agent.repository.messagingservice.ServiceAssociationsRepository;
 import com.solace.maas.ep.event.management.agent.repository.model.mesagingservice.AuthenticationDetailsEntity;
 import com.solace.maas.ep.event.management.agent.repository.model.mesagingservice.ConnectionDetailsEntity;
+import com.solace.maas.ep.event.management.agent.repository.model.mesagingservice.ConnectionPropertiesEntity;
 import com.solace.maas.ep.event.management.agent.repository.model.mesagingservice.CredentialDetailsEntity;
 import com.solace.maas.ep.event.management.agent.repository.model.mesagingservice.CredentialOperationsEntity;
 import com.solace.maas.ep.event.management.agent.repository.model.mesagingservice.CredentialPropertiesEntity;
@@ -24,13 +29,18 @@ import com.solace.maas.ep.event.management.agent.repository.model.mesagingservic
 import com.solace.maas.ep.event.management.agent.repository.model.mesagingservice.ServiceAssociationsEntity;
 import net.logstash.logback.encoder.org.apache.commons.lang3.ArrayUtils;
 import org.apache.kafka.clients.admin.AdminClient;
+import com.solace.maas.ep.event.management.agent.plugin.solace.manager.client.SolaceSempClientManagerImpl;
+import com.solace.maas.ep.event.management.agent.plugin.solace.processor.semp.SolaceHttpSemp;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mock;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Optional;
@@ -40,8 +50,10 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatNoException;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -198,6 +210,197 @@ public class MessagingServiceDelegateServiceTests {
         result.close();
 
         assertThat(result).isNotNull();
+    }
+
+    // ---- Stale SEMP client cache (DATAGO-166635 / DATAGO-131831) ----
+
+    private static final String SOLACE = MessagingServiceType.SOLACE.name();
+    private static final String STALE_SVC_ID = "staleCacheService";
+
+    @AfterEach
+    void removeSolaceManager() {
+        MessagingServiceTypeConfig.getMessagingServiceManagers().remove(SOLACE);
+    }
+
+    private MessagingServiceEntity solaceEntity(String url, String username, String password, String msgVpn) {
+        MessagingServiceEntity messagingServiceEntity = MessagingServiceEntity.builder()
+                .id(STALE_SVC_ID)
+                .name("prod-broker")
+                .type(SOLACE)
+                .build();
+
+        ConnectionDetailsEntity connectionDetailsEntity = ConnectionDetailsEntity.builder()
+                .messagingService(messagingServiceEntity)
+                .name("semp")
+                .url(url)
+                .build();
+        connectionDetailsEntity.setProperties(List.of(ConnectionPropertiesEntity.builder()
+                .name("msgVpn")
+                .value(msgVpn)
+                .connectionDetails(connectionDetailsEntity)
+                .build()));
+        messagingServiceEntity.setConnections(List.of(connectionDetailsEntity));
+
+        AuthenticationDetailsEntity authenticationDetailsEntity = AuthenticationDetailsEntity.builder()
+                .id(UUID.randomUUID().toString())
+                .connections(connectionDetailsEntity)
+                .protocol("SEMP")
+                .build();
+        connectionDetailsEntity.setAuthentication(List.of(authenticationDetailsEntity));
+
+        CredentialDetailsEntity credentialDetailsEntity = CredentialDetailsEntity.builder()
+                .authentication(authenticationDetailsEntity)
+                .properties(List.of(
+                        CredentialPropertiesEntity.builder().name("username").value(username).build(),
+                        CredentialPropertiesEntity.builder().name("password").value(password).build()))
+                .build();
+        authenticationDetailsEntity.setCredentials(List.of(credentialDetailsEntity));
+        credentialDetailsEntity.setOperations(List.of(CredentialOperationsEntity.builder()
+                .credentials(credentialDetailsEntity)
+                .name("ALL")
+                .build()));
+
+        return messagingServiceEntity;
+    }
+
+    private List<SolaceHttpSemp> clientsForTwoScans(MessagingServiceEntity first, MessagingServiceEntity second) {
+        MessagingServiceTypeConfig.getMessagingServiceManagers().put(SOLACE, new SolaceSempClientManagerImpl());
+        when(repository.findById(STALE_SVC_ID)).thenReturn(Optional.of(first), Optional.of(second));
+
+        SolaceHttpSemp firstClient = messagingServiceDelegateService.getMessagingServiceClient(STALE_SVC_ID);
+        SolaceHttpSemp secondClient = messagingServiceDelegateService.getMessagingServiceClient(STALE_SVC_ID);
+        return List.of(firstClient, secondClient);
+    }
+
+    @Test
+    void getMessagingServiceClientUsesNewUrlWhenHostChanges() {
+        List<SolaceHttpSemp> clients = clientsForTwoScans(
+                solaceEntity("https://mr-connection-abc.messaging.solace.cloud:943", "admin", "pw", "vpn"),
+                solaceEntity("https://events.custom-domain.example:943", "admin", "pw", "vpn"));
+
+        assertThat(clients.get(0).getSempClient().getConnectionUrl())
+                .isEqualTo("https://mr-connection-abc.messaging.solace.cloud:943");
+        assertThat(clients.get(1).getSempClient().getConnectionUrl())
+                .isEqualTo("https://events.custom-domain.example:943");
+    }
+
+    @Test
+    void getMessagingServiceClientUsesNewUrlWhenPortChanges() {
+        List<SolaceHttpSemp> clients = clientsForTwoScans(
+                solaceEntity("https://broker.example:443", "admin", "pw", "vpn"),
+                solaceEntity("https://broker.example:943", "admin", "pw", "vpn"));
+
+        assertThat(clients.get(1).getSempClient().getConnectionUrl()).isEqualTo("https://broker.example:943");
+    }
+
+    @Test
+    void getMessagingServiceClientUsesNewCredentialsWhenTheyChange() {
+        List<SolaceHttpSemp> clients = clientsForTwoScans(
+                solaceEntity("https://broker.example:943", "admin", "old-pw", "vpn"),
+                solaceEntity("https://broker.example:943", "admin2", "new-pw", "vpn"));
+
+        assertThat(clients.get(1).getSempClient().getUsername()).isEqualTo("admin2");
+        assertThat(clients.get(1).getSempClient().getPassword()).isEqualTo("new-pw");
+    }
+
+    @Test
+    void getMessagingServiceClientUsesNewMsgVpnWhenItChanges() {
+        List<SolaceHttpSemp> clients = clientsForTwoScans(
+                solaceEntity("https://broker.example:943", "admin", "pw", "vpn-a"),
+                solaceEntity("https://broker.example:943", "admin", "pw", "vpn-b"));
+
+        assertThat(clients.get(1).getSempClient().getMsgVpn()).isEqualTo("vpn-b");
+    }
+
+    @Test
+    void getMessagingServiceClientReusesClientWhenConnectionDetailsUnchanged() {
+        List<SolaceHttpSemp> clients = clientsForTwoScans(
+                solaceEntity("https://broker.example:943", "admin", "pw", "vpn"),
+                solaceEntity("https://broker.example:943", "admin", "pw", "vpn"));
+
+        assertThat(clients.get(1)).isSameAs(clients.get(0));
+    }
+
+    // ---- Replaced clients: warning for non-Solace types, delayed close of AutoCloseable clients ----
+
+    private ListAppender<ILoggingEvent> captureDelegateLogs() {
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        ((Logger) LoggerFactory.getLogger(MessagingServiceDelegateServiceImpl.class)).addAppender(appender);
+        return appender;
+    }
+
+    private static void stopCapturing(ListAppender<ILoggingEvent> appender) {
+        ((Logger) LoggerFactory.getLogger(MessagingServiceDelegateServiceImpl.class)).detachAppender(appender);
+    }
+
+    private static List<String> warnings(ListAppender<ILoggingEvent> appender) {
+        return appender.list.stream()
+                .filter(event -> event.getLevel() == Level.WARN)
+                .map(ILoggingEvent::getFormattedMessage)
+                .toList();
+    }
+
+    private List<AdminClient> kafkaClientsForUrlChange() {
+        MessagingServiceEntity first = solaceEntity("broker-a:9092", "admin", "pw", "vpn");
+        first.setType(MessagingServiceType.KAFKA.name());
+        MessagingServiceEntity second = solaceEntity("broker-b:9092", "admin", "pw", "vpn");
+        second.setType(MessagingServiceType.KAFKA.name());
+
+        AdminClient firstAdmin = mock(AdminClient.class);
+        AdminClient secondAdmin = mock(AdminClient.class);
+        MessagingServiceClientManager clientManager = mock(MessagingServiceClientManager.class);
+        when(clientManager.getClient(any(ConnectionDetailsEvent.class))).thenReturn(firstAdmin, secondAdmin);
+        MessagingServiceTypeConfig.getMessagingServiceManagers().put(MessagingServiceType.KAFKA.name(), clientManager);
+        when(repository.findById(STALE_SVC_ID)).thenReturn(Optional.of(first), Optional.of(second));
+
+        AdminClient firstResult = messagingServiceDelegateService.getMessagingServiceClient(STALE_SVC_ID);
+        AdminClient secondResult = messagingServiceDelegateService.getMessagingServiceClient(STALE_SVC_ID);
+        assertThat(firstResult).isSameAs(firstAdmin);
+        assertThat(secondResult).isSameAs(secondAdmin);
+        return List.of(firstAdmin, secondAdmin);
+    }
+
+    @Test
+    void replacedKafkaClientLogsWarningAndIsClosedAfterDelay() {
+        messagingServiceDelegateService.setRetiredClientCloseDelay(Duration.ZERO);
+        ListAppender<ILoggingEvent> logs = captureDelegateLogs();
+        try {
+            List<AdminClient> admins = kafkaClientsForUrlChange();
+
+            verify(admins.get(0), timeout(5_000)).close(Duration.ofSeconds(30));
+            verify(admins.get(1), never()).close(any(Duration.class));
+            assertThat(warnings(logs)).anySatisfy(warning -> assertThat(warning)
+                    .contains("Replaced the cached [KAFKA] client for messaging service [" + STALE_SVC_ID + "]"));
+        } finally {
+            stopCapturing(logs);
+        }
+    }
+
+    @Test
+    void replacedKafkaClientIsNotClosedBeforeDelay() {
+        messagingServiceDelegateService.setRetiredClientCloseDelay(Duration.ofHours(1));
+
+        List<AdminClient> admins = kafkaClientsForUrlChange();
+
+        verify(admins.get(0), after(500).never()).close(any(Duration.class));
+        verify(admins.get(0), never()).close();
+    }
+
+    @Test
+    void replacedSolaceClientDoesNotLogWarning() {
+        ListAppender<ILoggingEvent> logs = captureDelegateLogs();
+        try {
+            clientsForTwoScans(
+                    solaceEntity("https://broker.example:443", "admin", "pw", "vpn"),
+                    solaceEntity("https://broker.example:943", "admin", "pw", "vpn"));
+
+            assertThat(warnings(logs)).isEmpty();
+            assertThat(logs.list).anySatisfy(event -> assertThat(event.getFormattedMessage())
+                    .contains("Connection details for messaging service [" + STALE_SVC_ID + "] changed"));
+        } finally {
+            stopCapturing(logs);
+        }
     }
 
     @Test
