@@ -64,7 +64,7 @@ final class ConnectionDetailsFingerprint {
             }
             return new URI(uri.getScheme(), null, uri.getHost(), uri.getPort(), uri.getPath(), uri.getQuery(),
                     uri.getFragment()).toString();
-        } catch (URISyntaxException e) {
+        } catch (URISyntaxException _) {
             // Not a URI (e.g. a Kafka bootstrap server list); these never carry credentials.
             return url;
         }

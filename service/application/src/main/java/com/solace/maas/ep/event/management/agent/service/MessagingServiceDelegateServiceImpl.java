@@ -164,7 +164,7 @@ public class MessagingServiceDelegateServiceImpl implements MessagingServiceDele
         if (clientManager == null) {
             String message = String.format("Could not retrieve or create the messaging service client for [%s].", messagingServiceId);
             log.error(message);
-            throw new RuntimeException(message);
+            throw new IllegalStateException(message);
         }
 
         MessagingServiceEvent messagingServiceEvent = entityToEventConverter.convert(messagingServiceEntity);
