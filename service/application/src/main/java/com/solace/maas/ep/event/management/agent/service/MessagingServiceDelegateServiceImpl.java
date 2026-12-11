@@ -144,11 +144,6 @@ public class MessagingServiceDelegateServiceImpl implements MessagingServiceDele
     /**
      * Retrieves a Client Connection for a specific Messaging Service. This will use the stored Connection Details
      * to create the Client Connection.
-     * <p>
-     * Clients are cached per Messaging Service, but only for as long as the stored Connection Details stay the same.
-     * In cloud-managed mode every scan or config push command carries the latest connection details (URL,
-     * credentials, message VPN) and upserts them before this is called, so a cached client built from older details
-     * must be replaced rather than reused (DATAGO-166635).
      *
      * @param messagingServiceId The Messaging Service ID.
      * @param <T>                The Type of the Connection Client being created.
@@ -200,14 +195,6 @@ public class MessagingServiceDelegateServiceImpl implements MessagingServiceDele
         return (T) cachedClient.client();
     }
 
-    /**
-     * Handles a cached client that is being replaced because its connection details changed.
-     * <p>
-     * The previous client is not closed straight away, because a scan that started before the change may still be
-     * using it. Clients that hold resources ({@link AutoCloseable}, e.g. a Kafka {@link Admin} client and its network
-     * thread) are closed after {@link #retiredClientCloseDelay}. Solace SEMP clients hold nothing to close.
-     */
-    // The retired client is closed later, by closeQuietly on the retiredClientCloser thread.
     @SuppressWarnings("PMD.CloseResource")
     private void retire(String messagingServiceId, String type, CachedClient existing, String newUrl) {
         log.info("Connection details for messaging service [{}] changed. Replacing the cached client. "
@@ -229,7 +216,6 @@ public class MessagingServiceDelegateServiceImpl implements MessagingServiceDele
         }
     }
 
-    // This method is what closes the client; PMD doesn't recognise Admin.close(Duration).
     @SuppressWarnings("PMD.CloseResource")
     private static void closeQuietly(String messagingServiceId, AutoCloseable client) {
         try {
@@ -250,20 +236,10 @@ public class MessagingServiceDelegateServiceImpl implements MessagingServiceDele
         retiredClientCloser.shutdownNow();
     }
 
-    /**
-     * Only for tests: overrides how long a replaced client is kept open before it is closed.
-     */
     void setRetiredClientCloseDelay(Duration retiredClientCloseDelay) {
         this.retiredClientCloseDelay = retiredClientCloseDelay;
     }
 
-    /**
-     * A cached client and the connection details it was built from.
-     *
-     * @param client      The client.
-     * @param fingerprint {@link ConnectionDetailsFingerprint} of the connection details used to build the client.
-     * @param url         The connection URL used to build the client, safe to log.
-     */
     private record CachedClient(Object client, String fingerprint, String url) {
     }
 

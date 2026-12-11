@@ -263,11 +263,6 @@ public class MessagingServiceDelegateServiceTests {
         return messagingServiceEntity;
     }
 
-    /**
-     * Simulates two scan commands for the same broker in one running EMA, where the
-     * second command carries different connection details (as written to the DB by
-     * DynamicResourceConfigurationHelper). Returns the SEMP client used for each scan.
-     */
     private List<SolaceHttpSemp> clientsForTwoScans(MessagingServiceEntity first, MessagingServiceEntity second) {
         MessagingServiceTypeConfig.getMessagingServiceManagers().put(SOLACE, new SolaceSempClientManagerImpl());
         when(repository.findById(STALE_SVC_ID)).thenReturn(Optional.of(first), Optional.of(second));
@@ -346,9 +341,6 @@ public class MessagingServiceDelegateServiceTests {
                 .toList();
     }
 
-    /**
-     * Two lookups of a KAFKA broker whose bootstrap URL changes in between. Returns the two AdminClients built.
-     */
     private List<AdminClient> kafkaClientsForUrlChange() {
         MessagingServiceEntity first = solaceEntity("broker-a:9092", "admin", "pw", "vpn");
         first.setType(MessagingServiceType.KAFKA.name());

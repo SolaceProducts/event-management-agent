@@ -53,9 +53,6 @@ final class ConnectionDetailsFingerprint {
         return sha256(canonical.toString());
     }
 
-    /**
-     * Returns the URL with any user info (e.g. {@code user:password@}) removed, so it is safe to log.
-     */
     static String redactUrl(String url) {
         if (url == null) {
             return null;
