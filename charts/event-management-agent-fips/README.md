@@ -140,7 +140,7 @@ The values you're most likely to set. `values.yaml` lists them all, with comment
 | `extraEnv`, `extraEnvFrom` | `[]` | Every other `${…}` variable in the connection file (for example a Kafka, schema registry or proxy password), and other environment variables |
 | `port` | `8180` | Must match `server.port` in the connection file; the health checks use it |
 | `probes.enabled` | `true` | Startup, liveness and readiness checks on `/actuator/health` |
-| `resources` | 250m CPU and 1Gi memory requested, 2Gi memory limit | Java's heap is 25% of the memory limit; if EMA runs out of memory, raise the limit |
+| `resources` | 250m CPU and 1Gi memory requested, 2Gi memory limit | Java's heap is 60% of the memory limit (about 1.2Gi with 2Gi). The rest is for Java's other memory and for config push. If EMA runs out of memory, raise the limit |
 | `fipsCheck.enabled` | `true` | Stop the pod if the node isn't in FIPS mode. Turn off only to try the chart without FIPS nodes |
 | `nodeSelector`, `tolerations`, `affinity` | none | Keep EMA on nodes in FIPS mode |
 | `podSecurityContext` | non-root, user 1000, group 0 | On OpenShift, see above |
@@ -169,6 +169,7 @@ The chart always runs one pod and replaces it with `Recreate`: two pods of the s
 | `PKIX path building failed` | The CA for that server is missing from the bundle | Add the CA, update the Secret, restart the pod |
 | `No subject alternative DNS name matching … found` | EMA connects to a name that isn't in the server certificate's SAN | Reissue the certificate with that name, or connect to a name that is in the SAN |
 | Every TLS connection fails: `Could not generate keypair for algorithm: X25519MLKEM768` | The Java TLS group limit is missing or overridden: the regular image, or a Java option that sets `jdk.tls.namedGroups` | Use the FIPS image, 1.9.13 or later, and don't set `jdk.tls.namedGroups` yourself |
+| Scan or connection fails with `PKIX path validation failed` or `Algorithm constraints check failed` | A certificate in the chain is signed with SHA-1 or MD5, or has an RSA key under 2048 bits or an EC key under 256 bits; the FIPS image refuses these | Reissue the certificate with SHA-256 or stronger and a large enough key |
 | Config push fails with `Invalid provider configuration` | Certificate checking is turned off for the event broker (for example `SOLACEBROKER_INSECURE_SKIP_VERIFY=true`); the FIPS config push tools refuse that | Turn the check back on and add the event broker's CA to the bundle |
 | Scan and config push fail for one event broker with a login error | Its SEMP password variable is missing or misnamed | Make the name in `sempPasswords.brokers` match the connection file exactly |
 | Secret rejected: `metadata.annotations: Too long` | CA bundle too big for client-side `kubectl apply` | Use `kubectl create secret` or `kubectl apply --server-side`, or trim the bundle |
