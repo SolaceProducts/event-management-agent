@@ -38,14 +38,8 @@
                                 "is_public": "false"}</customFields>
                         </else>
                     </if>
-                    <providers>
-                        <stackTrace>
-                            <fieldName>stackTrace</fieldName>
-                            <throwableConverter class="net.logstash.logback.stacktrace.ShortenedThrowableConverter">
-                                <rootCauseFirst>true</rootCauseFirst>
-                            </throwableConverter>
-                        </stackTrace>
-                    </providers>
+                    <!-- Millisecond timestamps, as logstash-logback-encoder 6.x wrote them -->
+                    <timestampPattern>yyyy-MM-dd'T'HH:mm:ss.SSSXXX</timestampPattern>
                 </encoder>
             </then>
             <else>
