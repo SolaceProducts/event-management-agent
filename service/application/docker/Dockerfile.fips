@@ -13,8 +13,8 @@
 ARG BASE_IMAGE=registry.access.redhat.com/ubi9/openjdk-25-runtime:1.24-5.1795165358
 
 # Go toolchain and the Go FIPS 140-3 module (CMVP certificate #5247). Bump GO_IMAGE and GO_VERSION together.
-ARG GO_IMAGE=golang:1.27.4
-ARG GO_VERSION=go1.27.4
+ARG GO_IMAGE=golang:1.27.5
+ARG GO_VERSION=go1.27.5
 ARG GOFIPS140=v1.0.0-c2097c7c
 ARG GOVULNCHECK_VERSION=v1.10.0
 
