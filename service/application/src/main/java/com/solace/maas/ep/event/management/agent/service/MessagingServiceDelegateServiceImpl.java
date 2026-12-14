@@ -183,14 +183,16 @@ public class MessagingServiceDelegateServiceImpl implements MessagingServiceDele
         String fingerprint = ConnectionDetailsFingerprint.compute(connectionDetailsEvent);
         CachedClient cachedClient = messagingServiceClients.compute(messagingServiceId, (id, existing) -> {
             if (existing != null && existing.fingerprint().equals(fingerprint)) {
+                log.debug("Reusing the cached client for messaging service [{}].", id);
                 return existing;
             }
+            String newUrl = ConnectionDetailsFingerprint.redactUrl(connectionDetailsEvent.getUrl());
+            // Build the new client before retiring the old one, so a failure leaves the cached client untouched.
+            CachedClient replacement = new CachedClient(clientManager.getClient(connectionDetailsEvent), fingerprint, newUrl);
             if (existing != null) {
-                retire(id, messagingServiceEntity.getType(), existing,
-                        ConnectionDetailsFingerprint.redactUrl(connectionDetailsEvent.getUrl()));
+                retire(id, messagingServiceEntity.getType(), existing, newUrl);
             }
-            return new CachedClient(clientManager.getClient(connectionDetailsEvent), fingerprint,
-                    ConnectionDetailsFingerprint.redactUrl(connectionDetailsEvent.getUrl()));
+            return replacement;
         });
         return (T) cachedClient.client();
     }

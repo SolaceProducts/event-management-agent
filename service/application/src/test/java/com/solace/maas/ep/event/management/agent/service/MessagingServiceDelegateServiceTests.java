@@ -217,9 +217,20 @@ public class MessagingServiceDelegateServiceTests {
     private static final String SOLACE = MessagingServiceType.SOLACE.name();
     private static final String STALE_SVC_ID = "staleCacheService";
 
+    private MessagingServiceClientManager<?> originalSolaceManager;
+
+    @BeforeEach
+    void saveSolaceManager() {
+        originalSolaceManager = MessagingServiceTypeConfig.getMessagingServiceManagers().get(SOLACE);
+    }
+
     @AfterEach
-    void removeSolaceManager() {
-        MessagingServiceTypeConfig.getMessagingServiceManagers().remove(SOLACE);
+    void restoreSolaceManager() {
+        if (originalSolaceManager == null) {
+            MessagingServiceTypeConfig.getMessagingServiceManagers().remove(SOLACE);
+        } else {
+            MessagingServiceTypeConfig.getMessagingServiceManagers().put(SOLACE, originalSolaceManager);
+        }
     }
 
     private MessagingServiceEntity solaceEntity(String url, String username, String password, String msgVpn) {
