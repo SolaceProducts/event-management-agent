@@ -49,6 +49,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatNoException;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.mock;
@@ -411,6 +412,59 @@ public class MessagingServiceDelegateServiceTests {
                     .contains("Connection details for messaging service [" + STALE_SVC_ID + "] changed"));
         } finally {
             stopCapturing(logs);
+        }
+    }
+
+    @Test
+    void failedClientCreationKeepsAndDoesNotCloseTheCachedClient() {
+        messagingServiceDelegateService.setRetiredClientCloseDelay(Duration.ZERO);
+        MessagingServiceEntity original = solaceEntity("broker-a:9092", "admin", "pw", "vpn");
+        original.setType(MessagingServiceType.KAFKA.name());
+        MessagingServiceEntity changed = solaceEntity("broker-b:9092", "admin", "pw", "vpn");
+        changed.setType(MessagingServiceType.KAFKA.name());
+
+        AdminClient cachedAdmin = mock(AdminClient.class);
+        MessagingServiceClientManager clientManager = mock(MessagingServiceClientManager.class);
+        when(clientManager.getClient(any(ConnectionDetailsEvent.class)))
+                .thenReturn(cachedAdmin)
+                .thenThrow(new IllegalStateException("cannot create client"));
+        MessagingServiceTypeConfig.getMessagingServiceManagers().put(MessagingServiceType.KAFKA.name(), clientManager);
+        when(repository.findById(STALE_SVC_ID))
+                .thenReturn(Optional.of(original), Optional.of(changed), Optional.of(original));
+
+        AdminClient first = messagingServiceDelegateService.getMessagingServiceClient(STALE_SVC_ID);
+        assertThat(first).isSameAs(cachedAdmin);
+
+        assertThatThrownBy(() -> messagingServiceDelegateService.getMessagingServiceClient(STALE_SVC_ID))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("cannot create client");
+
+        verify(cachedAdmin, after(500).never()).close(any(Duration.class));
+        verify(cachedAdmin, never()).close();
+
+        AdminClient afterFailure = messagingServiceDelegateService.getMessagingServiceClient(STALE_SVC_ID);
+        assertThat(afterFailure).isSameAs(cachedAdmin);
+        verify(clientManager, times(2)).getClient(any(ConnectionDetailsEvent.class));
+    }
+
+    @Test
+    void reusingCachedClientLogsDebugMessage() {
+        Logger delegateLogger = (Logger) LoggerFactory.getLogger(MessagingServiceDelegateServiceImpl.class);
+        Level originalLevel = delegateLogger.getLevel();
+        delegateLogger.setLevel(Level.DEBUG);
+        ListAppender<ILoggingEvent> logs = captureDelegateLogs();
+        try {
+            clientsForTwoScans(
+                    solaceEntity("https://broker.example:943", "admin", "pw", "vpn"),
+                    solaceEntity("https://broker.example:943", "admin", "pw", "vpn"));
+
+            assertThat(logs.list)
+                    .filteredOn(event -> event.getLevel() == Level.DEBUG)
+                    .extracting(ILoggingEvent::getFormattedMessage)
+                    .containsExactly("Reusing the cached client for messaging service [" + STALE_SVC_ID + "].");
+        } finally {
+            stopCapturing(logs);
+            delegateLogger.setLevel(originalLevel);
         }
     }
 
