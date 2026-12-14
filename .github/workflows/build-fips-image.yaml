@@ -18,6 +18,7 @@ on:
     types: [opened, synchronize, reopened]
     paths:
       - 'service/application/docker/**'
+      - 'service/**/pom.xml'
       - '.github/workflows/build-fips-image.yaml'
 
 concurrency:

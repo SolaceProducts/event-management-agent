@@ -6,12 +6,14 @@ Each test writes small inputs to a temp folder and runs the script as the Docker
 is tested. The govulncheck inputs have the shape of real govulncheck v1.10.0 -format json output: a stream of JSON
 objects, with each advisory reported again at module, package and symbol level.
 """
+import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 
 CHECKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "check-allowlist.py")
 
@@ -79,6 +81,72 @@ CRYPTO_ALLOWLIST = """\
 golang.org/x/crypto/ssh SSH provisioner connections; Event Portal's config has no provisioner
 golang.org/x/crypto/bcrypt The bcrypt() function; Event Portal's config calls no functions
 """
+
+NSS_MODULE = """\
+[[module]]
+name = "Red Hat Enterprise Linux 9 NSS Cryptographic Module"
+cmvp = 5022
+certified_version = "3.90.0-4408e3bb8a34af3a"
+version = "3.124.0-2ae07630ada8a097"
+used_by = "Java"
+library = "/usr/lib64/libsoftokn3.so"
+packages = { nss-softokn = "3.124.0-5.el9_6.x86_64", nss-softokn-freebl = "3.124.0-5.el9_6.x86_64" }
+"""
+GO_MODULE = """\
+[[module]]
+name = "Go Cryptographic Module"
+cmvp = 5247
+certified_version = "v1.0.0"
+version = "v1.0.0"
+used_by = "config push"
+gofips140 = "v1.0.0-c2097c7c"
+binaries = ["tofu", "terraform-provider-solacebroker"]
+arch = "amd64"
+"""
+MODULE_RECORD = "# comment\n" + NSS_MODULE + "\n" + GO_MODULE
+PACKAGES = """\
+glibc 2.34-231.el9_9.x86_64
+nss-softokn 3.124.0-5.el9_6.x86_64
+nss-softokn-freebl 3.124.0-5.el9_6.x86_64
+"""
+# the module version string sits among other strings in the library, as in the real one
+SOFTOKN = b"\x7fELF\x00NSS Internal Crypto Services\x00Red Hat Enterprise Linux 9 nss 3.124.0-2ae07630ada8a097\x00"
+
+
+def go_build_info(fips=("v1.0.0-c2097c7c", "v1.0.0-c2097c7c"), arch="amd64", extra=""):
+    """go version -m output for tofu and the provider, as Dockerfile.fips writes it."""
+    return (f"/out/bin/terraform-provider-solacebroker_v1.4.1: go1.27.4\n"
+            f"\tpath\tgithub.com/solaceproducts/terraform-provider-solacebroker\n"
+            f"\tbuild\t-ldflags=\"-s -w\"\n\tbuild\tGOARCH={arch}\n\tbuild\tGOFIPS140={fips[0]}\n"
+            f"/out/bin/tofu: go1.27.4\n\tpath\tgithub.com/opentofu/opentofu/cmd/tofu\n"
+            f"\tdep\tgolang.org/x/crypto\tv0.50.0\th1:abc=\n\tbuild\tGOARCH={arch}\n\tbuild\tGOFIPS140={fips[1]}\n"
+            + extra)
+
+
+JAR_ALLOWLIST = """\
+# comment and blank lines are ignored
+
+zstd-jni Zstandard compression for the Kafka client
+netty_transport_native_epoll_x86_64 Netty's Linux socket transport
+"""
+APP_JAR = {
+    "BOOT-INF/classes/App.class": b"\xca\xfe\xba\xbe",
+    "BOOT-INF/lib/zstd-jni-1.5.6-4.jar": {"linux/amd64/libzstd-jni-1.5.6-4.so": b"\x7fELF",
+                                          "darwin/aarch64/libzstd-jni-1.5.6-4.dylib": b"\xcf\xfa\xed\xfe"},
+    # a plugin jar holds its dependencies' files directly, and a jar of its own
+    "BOOT-INF/lib/kafka-plugin.jar": {"win/amd64/libzstd-jni-1.5.6-4.dll": b"MZ",
+                                      "lib/netty-epoll.jar": {
+                                          "META-INF/native/libnetty_transport_native_epoll_x86_64.so": b"\x7fELF"}},
+}
+
+
+def jar_bytes(entries):
+    """A jar (zip) of entries: name to bytes, or to a dict for a nested jar."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as jar:
+        for name, content in entries.items():
+            jar.writestr(name, jar_bytes(content) if isinstance(content, dict) else content)
+    return buffer.getvalue()
 
 
 class CheckAllowlistTest(unittest.TestCase):
@@ -409,13 +477,195 @@ class CheckAllowlistTest(unittest.TestCase):
                 self.assertEqual(rc, 1, out)
                 self.assertIn('needs exactly one line "# Reviewed for OpenTofu v<version>"', out)
 
+    # fips-modules
+
+    def fips_modules(self, record=MODULE_RECORD, packages=PACKAGES, softokn=SOFTOKN, build_info=None):
+        root = tempfile.mkdtemp(dir=self.tmp.name)
+        if softokn is not None:
+            os.makedirs(os.path.join(root, "usr/lib64"))
+            with open(os.path.join(root, "usr/lib64/libsoftokn3.so"), "wb") as f:
+                f.write(softokn)
+        return self.run_checker("fips-modules", self.write("record.toml", record), self.write("packages", packages),
+                                root, self.write("buildinfo", go_build_info() if build_info is None else build_info))
+
+    def test_modules_match_passes(self):
+        rc, out = self.fips_modules()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("== FIPS modules: 2 modules in record.toml, all match the image", out)
+
+    def test_modules_version_not_on_certificate_is_a_note(self):
+        rc, out = self.fips_modules()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("NOTE: Red Hat Enterprise Linux 9 NSS Cryptographic Module: the image has module version "
+                      "3.124.0-2ae07630ada8a097; CMVP #5022 lists 3.90.0-4408e3bb8a34af3a", out)
+        self.assertNotIn("NOTE: Go", out)
+
+    def test_modules_package_bump_fails(self):
+        rc, out = self.fips_modules(packages=PACKAGES.replace("freebl 3.124.0-5", "freebl 3.124.0-6"))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("the image has nss-softokn-freebl 3.124.0-6.el9_6.x86_64, the record says 3.124.0-5.el9_6.x86_64",
+                      out)
+        self.assertIn("FAIL: check each change against the module's CMVP certificate, then update record.toml", out)
+
+    def test_modules_package_missing_fails(self):
+        rc, out = self.fips_modules(packages=PACKAGES.replace("nss-softokn-freebl", "other"))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("package nss-softokn-freebl is not in the image", out)
+
+    def test_modules_unrecorded_red_hat_module_package_fails(self):
+        extra = "libgcrypt 1.10.0-13.el9_8.x86_64\ngnutls-utils 3.8.10-9.el9_8.x86_64\n"
+        rc, out = self.fips_modules(packages=PACKAGES + extra)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("FAIL: package libgcrypt holds a Red Hat FIPS module and is not in the record", out)
+        # only the packages that hold a module
+        self.assertNotIn("gnutls-utils", out)
+
+    def test_modules_package_installed_twice_fails(self):
+        rc, out = self.fips_modules(packages=PACKAGES + "nss-softokn 3.125.0-1.el9_8.x86_64\n")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("the image has nss-softokn 3.124.0-5.el9_6.x86_64, 3.125.0-1.el9_8.x86_64", out)
+
+    def test_modules_library_reports_other_version_fails(self):
+        rc, out = self.fips_modules(softokn=SOFTOKN.replace(b"3.124.0-2ae07630ada8a097", b"3.124.0-0123456789abcdef"))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("/usr/lib64/libsoftokn3.so reports module version 3.124.0-0123456789abcdef, the record says "
+                      "3.124.0-2ae07630ada8a097", out)
+
+    def test_modules_library_without_version_or_missing_fails(self):
+        for softokn, message in ((b"\x7fELF", "reports module version (none found)"),
+                                 (None, "/usr/lib64/libsoftokn3.so is not in the image")):
+            with self.subTest(message=message):
+                rc, out = self.fips_modules(softokn=softokn)
+                self.assertEqual(rc, 1, out)
+                self.assertIn(message, out)
+
+    def test_modules_go_binary_with_other_module_or_arch_fails(self):
+        for build_info, message in (
+                (go_build_info(fips=("v1.0.0-c2097c7c", "v1.26.0")), "tofu is built with GOFIPS140=v1.26.0"),
+                (go_build_info(fips=("", "v1.0.0-c2097c7c")).replace("\tbuild\tGOFIPS140=\n", ""),
+                 "terraform-provider-solacebroker is built with GOFIPS140=(not set)"),
+                (go_build_info(arch="arm64"), "tofu is built with GOARCH=arm64, the record says amd64")):
+            with self.subTest(message=message):
+                rc, out = self.fips_modules(build_info=build_info)
+                self.assertEqual(rc, 1, out)
+                self.assertIn(message, out)
+
+    def test_modules_go_binary_not_in_record_fails(self):
+        for header in ("/out/bin/other: go1.27.4", "/out/bin/other: go1.27.4 X:jsonv2"):
+            with self.subTest(header=header):
+                rc, out = self.fips_modules(build_info=go_build_info(extra=header + "\n\tbuild\tGOARCH=amd64\n"))
+                self.assertEqual(rc, 1, out)
+                self.assertIn("Go binary other is not in the record", out)
+                # the other binary's settings are its own, not tofu's
+                self.assertNotIn("tofu is built with", out)
+
+    def test_modules_unknown_build_info_line_fails(self):
+        rc, out = self.fips_modules(build_info=go_build_info(extra="/out/bin/other: not a Go binary\n"))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("buildinfo:11: not a go version -m binary line: /out/bin/other: not a Go binary", out)
+
+    def test_modules_recorded_go_binary_missing_fails(self):
+        rc, out = self.fips_modules(record=MODULE_RECORD.replace('"tofu", ', '"tofu", "helper", '))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("Go binary helper is not in the image", out)
+
+    def test_modules_record_errors_fail(self):
+        for record, message in (
+                (NSS_MODULE.replace('used_by = "Java"\n', ""), "missing, unknown or wrong type: used_by"),
+                (NSS_MODULE + 'arch = "amd64"\n', "missing, unknown or wrong type: arch"),
+                (NSS_MODULE.replace("cmvp = 5022", 'cmvp = "5022"'), "missing, unknown or wrong type: cmvp"),
+                (GO_MODULE.replace('gofips140 = "v1.0.0-', 'gofips140 = "v1.26.0-'), "is not a build of version v1.0.0"),
+                ("# no modules\n", "has no [[module]] entries"),
+                (NSS_MODULE.replace(" = 5022", " 5022"), "is not valid TOML")):
+            with self.subTest(message=message):
+                rc, out = self.fips_modules(record=record)
+                self.assertEqual(rc, 1, out)
+                self.assertIn(message, out)
+
+    def test_modules_empty_inputs_fail(self):
+        for kwargs, message in (({"packages": ""}, "lists no packages"),
+                                ({"build_info": ""}, "is not go version -m output")):
+            with self.subTest(message=message):
+                rc, out = self.fips_modules(**kwargs)
+                self.assertEqual(rc, 1, out)
+                self.assertIn(message, out)
+
+    # jar-native
+
+    def jar_native(self, allowlist=JAR_ALLOWLIST, entries=None):
+        jar = os.path.join(self.tmp.name, "app.jar")
+        with open(jar, "wb") as f:
+            f.write(jar_bytes(APP_JAR if entries is None else entries))
+        self.report = os.path.join(self.tmp.name, "report.txt")
+        return self.run_checker("jar-native", self.write("allowlist", allowlist), jar, self.report)
+
+    def test_jar_allowed_libraries_pass(self):
+        rc, out = self.jar_native()
+        self.assertEqual(rc, 0, out)
+        # every OS build of zstd-jni counts as one library; nested jars at every level are opened
+        self.assertIn("== Native libraries in app.jar and the 3 archives in it: 2 libraries (4 entries), 2 on the "
+                      "allowlist", out)
+        with open(self.report) as f:
+            report = f.read()
+        self.assertIn("zstd-jni: allowed: Zstandard compression for the Kafka client\n", report)
+        self.assertIn("    app.jar > BOOT-INF/lib/kafka-plugin.jar > lib/netty-epoll.jar > "
+                      "META-INF/native/libnetty_transport_native_epoll_x86_64.so\n", report)
+
+    def test_jar_library_version_bump_passes(self):
+        bumped = {**APP_JAR, "BOOT-INF/lib/zstd-jni-1.5.7-1.jar": {"linux/amd64/libzstd-jni-1.5.7-1.so": b"\x7fELF"}}
+        rc, out = self.jar_native(entries=bumped)
+        self.assertEqual(rc, 0, out)
+
+    def test_jar_new_library_fails(self):
+        entries = {**APP_JAR, "BOOT-INF/lib/netty-tcnative.jar": {
+            "META-INF/native/libnetty_tcnative_linux_x86_64.so": b"\x7fELF"}}
+        rc, out = self.jar_native(entries=entries)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("FAIL: native library netty_tcnative_linux_x86_64 is not on the allowlist: app.jar > "
+                      "BOOT-INF/lib/netty-tcnative.jar > META-INF/native/libnetty_tcnative_linux_x86_64.so", out)
+
+    def test_jar_elf_file_with_any_name_is_found(self):
+        entries = {**APP_JAR, "BOOT-INF/lib/solclientj.jar": {"native/solclient.bin": b"\x7fELF\x02\x01"}}
+        rc, out = self.jar_native(entries=entries)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("native library solclient.bin is not on the allowlist", out)
+
+    def test_jar_zip_of_any_name_is_opened(self):
+        for name in ("BOOT-INF/lib/natives.zip", "BOOT-INF/lib/data.bin", "BOOT-INF/lib/NATIVE.JAR"):
+            with self.subTest(name=name):
+                entries = {**APP_JAR, name: {"linux/libcrypto.so.3": b"\x7fELF"}}
+                rc, out = self.jar_native(entries=entries)
+                self.assertEqual(rc, 1, out)
+                self.assertIn(f"FAIL: native library crypto is not on the allowlist: app.jar > {name} > "
+                              f"linux/libcrypto.so.3", out)
+
+    def test_jar_stale_entry_fails(self):
+        rc, out = self.jar_native(allowlist=JAR_ALLOWLIST + "snappyjava Snappy compression\n")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("FAIL: allowlist entry snappyjava matches no native library in the jar; remove it", out)
+
+    def test_jar_entry_without_reason_fails(self):
+        rc, out = self.jar_native(allowlist=JAR_ALLOWLIST + "snappyjava\n")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("no reason given", out)
+
+    def test_jar_that_is_not_a_jar_fails(self):
+        rc, out = self.jar_native(entries={"BOOT-INF/lib/broken.jar": b"not a zip"})
+        self.assertEqual(rc, 1, out)
+        self.assertIn("app.jar > BOOT-INF/lib/broken.jar is not a jar or zip", out)
+        rc, out = self.run_checker("jar-native", self.write("allowlist", JAR_ALLOWLIST), self.write("app.jar", "text"),
+                                   self.write("report.txt", ""))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("can't read", out)
+
     # usage
 
     def test_wrong_arguments_fail(self):
         allowlist = self.write("allowlist", VULN_ALLOWLIST)
         for args in (["crypto-deps"], ["govulncheck", allowlist], ["govulncheck", allowlist, "tofu"],
                      ["govulncheck", allowlist, "=scan.json"], ["govulncheck", allowlist, "tofu="],
-                     ["opentofu-version", "1.13.10"]):
+                     ["opentofu-version", "1.13.10"], ["fips-modules", "record", "packages", "root"],
+                     ["jar-native", allowlist, "app.jar"]):
             with self.subTest(args=args[2:]):
                 rc, out = self.run_checker(*args)
                 self.assertNotEqual(rc, 0, out)
