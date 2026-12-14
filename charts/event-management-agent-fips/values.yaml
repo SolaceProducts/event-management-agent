@@ -1,0 +1,99 @@
+# Values for the self-managed FIPS Event Management Agent.
+# The FIPS settings (Java and Go) are in the image. Don't add FIPS flags here.
+
+image:
+  repository: registry.solace.com/solace/home-cloud-control-plane-fips/event-management-agent-fips
+  # Defaults to the chart's appVersion. The first FIPS image is 1.9.13.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+# Secret with the credentials for the registry above (kubectl create secret docker-registry).
+imagePullSecrets:
+  - name: solace-registry
+
+# The connection file downloaded from Event Portal. It holds a password, so it must be a Secret.
+connectionFile:
+  secretName: ema-config
+  key: ema.yml
+
+# One PEM file with every CA certificate EMA must trust (EMA_CA_BUNDLE). EMA then trusts only the bundle,
+# not the image's default CAs. Set secretName to "" only if every server EMA connects to has a certificate
+# from a CA in the image's default trust store.
+caBundle:
+  secretName: ema-ca
+  key: ca-bundle.pem
+
+# SEMP passwords of the managed event brokers. For each name in brokers, EMA gets the environment
+# variable <name>_SOLACE_SEMP_PASSWORD from the key <name> of the Secret. The names must match the
+# variables in the connection file exactly, e.g. ${mybroker_SOLACE_SEMP_PASSWORD} -> mybroker.
+# A variable with another name goes in extraEnv.
+sempPasswords:
+  secretName: ema-semp
+  brokers: []
+  #  - mybroker
+
+# More environment variables for EMA: every other ${VAR} in the connection file (for example a Kafka,
+# schema registry or proxy password; EMA doesn't start if one is unset), and anything else EMA reads.
+extraEnv: []
+#  - name: SOLACE_PROXY_PASSWORD
+#    valueFrom:
+#      secretKeyRef:
+#        name: ema-proxy
+#        key: password
+extraEnvFrom: []
+
+# Must match server.port in the connection file (Event Portal sets 8180). The health probes use it.
+port: 8180
+
+probes:
+  enabled: true
+  # EMA has up to 5 minutes to start (initial delay + failureThreshold x periodSeconds).
+  startup:
+    initialDelaySeconds: 30
+    periodSeconds: 10
+    failureThreshold: 27
+  liveness:
+    periodSeconds: 10
+    failureThreshold: 6
+  readiness:
+    periodSeconds: 10
+    failureThreshold: 3
+
+# Java's heap is 25% of the memory limit (about 512Mi with 2Gi). If EMA runs out of memory, raise the limit.
+resources:
+  requests:
+    cpu: 250m
+    memory: 1Gi
+  limits:
+    memory: 2Gi
+
+# The image runs as non-root in group 0 and works under any user ID.
+# Plain Kubernetes: keep runAsUser (the image's user name isn't numeric, so Kubernetes can't check
+# runAsNonRoot without it). OpenShift: set runAsUser and runAsGroup to null, OpenShift assigns them.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 0
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: ["ALL"]
+
+# Before EMA starts, an init container checks that the node is in FIPS mode (/proc/sys/crypto/fips_enabled
+# is 1) and stops the pod if not. Turn it off only to try the chart on a cluster without FIPS nodes.
+fipsCheck:
+  enabled: true
+
+# EMA must run on nodes in FIPS mode. If the cluster also has other nodes, select the FIPS ones here.
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+podLabels: {}
+podAnnotations: {}
+
+nameOverride: ""
+fullnameOverride: ""

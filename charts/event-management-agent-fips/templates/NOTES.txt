@@ -1,0 +1,10 @@
+EMA {{ .Values.image.tag | default .Chart.AppVersion }} is installed as deployment/{{ include "ema.fullname" . }} in namespace {{ .Release.Namespace }}.
+
+Check that it works:
+  kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "ema.fullname" . }}
+  kubectl -n {{ .Release.Namespace }} exec deploy/{{ include "ema.fullname" . }} -- cat /proc/sys/crypto/fips_enabled   # must print 1
+  kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "ema.fullname" . }}
+{{- if not .Values.sempPasswords.brokers }}
+
+No SEMP passwords are set (sempPasswords.brokers is empty). Scans and config push need one per managed event broker.
+{{- end }}
