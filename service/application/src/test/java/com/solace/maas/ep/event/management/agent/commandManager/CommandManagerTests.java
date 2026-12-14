@@ -209,7 +209,7 @@ class CommandManagerTests {
 
         doReturn(Path.of("/some/path/on/disk")).when(terraformManager).execute(any(), any(), any());
         doNothing().when(commandPublisher).sendCommandResponse(any(), any());
-        doThrow(new RuntimeException("Could not retrieve or create the messaging service client for [" + MESSAGING_SERVICE_ID + "]."))
+        doThrow(new IllegalStateException("Could not retrieve or create the messaging service client for [" + MESSAGING_SERVICE_ID + "]."))
                 .when(messagingServiceDelegateService).getMessagingServiceClient(MESSAGING_SERVICE_ID);
 
         commandManager.execute(message);
