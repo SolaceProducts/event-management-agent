@@ -13,8 +13,8 @@
 ARG BASE_IMAGE=registry.access.redhat.com/ubi9/openjdk-25-runtime:1.24-5.1795165358
 
 # Go toolchain and the Go FIPS 140-3 module (CMVP certificate #5247). Bump GO_IMAGE and GO_VERSION together.
-ARG GO_IMAGE=golang:1.27.4
-ARG GO_VERSION=go1.27.4
+ARG GO_IMAGE=golang:1.27.5
+ARG GO_VERSION=go1.27.5
 ARG GOFIPS140=v1.0.0-c2097c7c
 ARG GOVULNCHECK_VERSION=v1.10.0
 
@@ -24,8 +24,8 @@ ARG TOFU_VERSION=1.13.10
 ARG TOFU_COMMIT=4dcfb2efaaf7d3e95a92d1c10b7fd000e82bc51f
 
 # Solace provider FIPS build: version, SHA-256 of its zip, and the fingerprint of the key that signs SHA256SUMS
-ARG SOLACE_PROVIDER_VERSION=1.4.1
-ARG SOLACE_PROVIDER_ZIP_SHA256=c0ef6c2f13e4f1f6da4e91b932ee4f33cf9abf2f6cbf835b84d14003f793eeef
+ARG SOLACE_PROVIDER_VERSION=1.4.3
+ARG SOLACE_PROVIDER_ZIP_SHA256=109cce98974e54e7ff8ae762ce93a042dbb96718636ea21554295588cbfb4024
 ARG SOLACE_PROVIDER_KEY_FINGERPRINT=8734A47D655E82DC1D07DED3F28E4961FF5F7418
 
 # The base image's package list and the libraries named in fips/fips-modules.toml, for the FIPS module check in the
