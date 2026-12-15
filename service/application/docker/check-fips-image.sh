@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Checks that a built FIPS image starts: Java, the bundled OpenTofu and the Solace provider. Also checks that its
-# packages are the base image's and its FIPS module packages unchanged, which the build's FIPS module check relies on.
+# packages are the base image's and its FIPS module packages unchanged, which the build's FIPS module check relies on,
+# and that Java gets the image's FIPS settings.
 # Used by build-fips-image.yaml (every main build) and publish-fips-image.yaml (every release).
 # Usage: ./check-fips-image.sh <image>
 set -euo pipefail
@@ -33,3 +34,18 @@ docker run --rm --entrypoint sh -e GODEBUG=fips140=only "$IMAGE" -c '
   printf "terraform {\n  required_providers {\n    solacebroker = { source = \"registry.terraform.io/solaceproducts/solacebroker\" }\n  }\n}\n" > main.tf
   tofu providers schema -json > /dev/null
   echo "provider started"'
+# Java FIPS settings. Not in FIPS mode here, so this checks the settings Java reads on any node, not FIPS mode or strict
+# mode (the build checks the strict-mode file). It runs the image's own start command; -version in JAVA_OPTS makes Java
+# print its settings and stop before EMA starts.
+out=$(docker run --rm -e JAVA_OPTS="-XshowSettings:all -XX:+PrintFlagsFinal -version" "$IMAGE" 2>&1) ||
+  { printf '%s\n' "$out"; echo "FAIL: Java didn't start through the image's start command"; exit 1; }
+failed=0
+grep -qE '^ +jdk\.tls\.namedGroups = secp256r1,secp384r1$' <<< "$out" ||
+  { echo "FAIL: jdk.tls.namedGroups is not secp256r1,secp384r1"; failed=1; }
+grep -qE '^ +double MaxRAMPercentage += 70\.0+ ' <<< "$out" ||
+  { echo "FAIL: MaxRAMPercentage is not 70"; failed=1; }
+# the FIPS crypto policy disables ChaCha20, so Java offers no ChaCha20 suite if it reads the policy
+grep -q 'TLS_AES_256_GCM_SHA384' <<< "$out" || { echo "FAIL: no TLS cipher suite list in Java's output"; failed=1; }
+if grep -q 'CHACHA20' <<< "$out"; then echo "FAIL: Java offers ChaCha20, so the FIPS crypto policy is not in effect"; failed=1; fi
+[ "$failed" = 0 ] || { printf '%s\n' "$out"; exit 1; }
+echo "Java FIPS settings OK"

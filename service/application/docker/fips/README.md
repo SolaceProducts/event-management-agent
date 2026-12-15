@@ -30,6 +30,7 @@ Each check fails the build. All run in `Dockerfile.fips` unless the table says o
 | Image packages | The built image's packages differ from the base image's, which the FIPS modules check read, or a file of a module's package changed (`rpm -V`) | `check-fips-image.sh` |
 | OS release, OpenSSL use and Go builds | Red Hat's `check-payload` finds a problem in the built image | `check-payload.sh` |
 | Go binaries start in FIPS-only mode | `tofu` or the provider fails to start with `GODEBUG=fips140=only` | `check-fips-image.sh` |
+| Java settings | Java, started through the image's start command, doesn't get the TLS group limit or the heap setting, or offers ChaCha20 (the FIPS crypto policy isn't in effect) | `check-fips-image.sh` |
 
 `check-allowlist.py` runs the list and record checks; its tests (`test_check_allowlist.py`) run first in every build.
 
