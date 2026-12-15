@@ -11,7 +11,7 @@ import com.solace.maas.ep.event.management.agent.scanManager.model.MetaInfFileBO
 import com.solace.maas.ep.event.management.agent.scanManager.model.MetaInfFileDetailsBO;
 import com.solace.maas.ep.event.management.agent.scanManager.model.ZipRequestBO;
 import lombok.extern.slf4j.Slf4j;
-import net.logstash.logback.encoder.org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.camel.Exchange;
 import org.apache.camel.ProducerTemplate;
 import org.apache.camel.component.file.GenericFile;

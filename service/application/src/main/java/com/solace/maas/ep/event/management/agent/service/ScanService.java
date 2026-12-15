@@ -25,7 +25,7 @@ import com.solace.maas.ep.event.management.agent.scanManager.model.SingleScanSpe
 import com.solace.maas.ep.event.management.agent.util.IDGenerator;
 import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
-import net.logstash.logback.encoder.org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.camel.Exchange;
 import org.apache.camel.ProducerTemplate;
 import org.apache.commons.collections4.CollectionUtils;

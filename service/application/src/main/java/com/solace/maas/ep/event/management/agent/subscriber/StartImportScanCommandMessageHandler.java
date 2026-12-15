@@ -9,7 +9,7 @@ import com.solace.maas.ep.event.management.agent.scanManager.model.MetaInfFileDe
 import com.solace.maas.ep.event.management.agent.service.ManualImportDetailsService;
 import com.solace.maas.ep.event.management.agent.service.ManualImportFilesService;
 import lombok.extern.slf4j.Slf4j;
-import net.logstash.logback.encoder.org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.camel.ProducerTemplate;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.stereotype.Component;

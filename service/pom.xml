@@ -41,7 +41,7 @@
         <spotbugs.phase>compile</spotbugs.phase>
         <spotbugs.version>4.10.3</spotbugs.version>
         <findsecbugs.version>1.14.0</findsecbugs.version>
-        <logstash.version>6.6</logstash.version>
+        <logstash.version>8.1</logstash.version>
         <org.mapstruct.version>1.5.2.Final</org.mapstruct.version>
         <jacoco.line.percentage>0.8</jacoco.line.percentage>
         <jacoco.plugin.version>0.8.13</jacoco.plugin.version>
