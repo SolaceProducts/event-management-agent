@@ -24,8 +24,12 @@ on:
       - '.github/workflows/build-fips-image.yaml'
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # The daily run has its own group: it pushes nothing, so it must never take the place of a queued build of a
+  # commit on main.
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'schedule' || github.event.pull_request.number || github.ref }}
+  # Only a pull request's older run is cancelled. A release needs the image of its exact commit, so a build on
+  # main is never cancelled by the next push.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

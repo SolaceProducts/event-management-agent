@@ -204,8 +204,8 @@ jobs:
     needs: [fips_readiness, maven_release]
     # Every release ships event-management-agent-fips:<version> next to the regular image: the image
     # fips_readiness scanned, retagged. Its own job, so a failure here leaves the regular release in place (the run
-    # turns red); re-run it on its own with publish-fips-image.yaml's workflow_dispatch for the same version. On a
-    # dry run it checks that the image is there and retags nothing.
+    # turns red); re-run it with "Re-run failed jobs" on this run, which promotes the same scanned image. On a dry
+    # run it checks that the image is there and retags nothing.
     if: ${{ needs.maven_release.result == 'success' }}
     uses: ./.github/workflows/publish-fips-image.yaml
     with:

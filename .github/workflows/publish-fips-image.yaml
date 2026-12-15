@@ -3,9 +3,9 @@ name: Publish FIPS Image
 # event-management-agent-fips:<version>. Nothing is built here: like the regular image, a release retags what main
 # built.
 # Called by release.yaml on every release, with the digest of the image its FIPS release readiness check scanned, so
-# the image that ships is the one that passed. Run it by hand to publish the FIPS image for a version that is
-# already released (for example after this job failed in the release run): it then runs the release readiness check
-# on the image built from the commit it runs on and promotes that; the regular release is never touched.
+# the image that ships is the one that passed, built from the commit the release ran on. It has no run by hand: a
+# run from main would promote the image of main's head, not of the released commit. If this job fails in a release,
+# use "Re-run failed jobs" on that release run: the regular release is never touched.
 on:
   workflow_call:
     inputs:
@@ -18,51 +18,22 @@ on:
         type: boolean
         default: false
       image_digest:
-        description: "Digest of the image to promote, from the release readiness check. Empty: run the check here first."
+        description: "Digest of the image to promote, from the release readiness check"
         type: string
-        default: ""
-  workflow_dispatch:
-    inputs:
-      releaseVersion:
-        description: "Released version, X.Y.Z. Runs the release readiness check on the FIPS image built from this commit, then promotes it."
         required: true
-        default: "A.B.C"
 
 permissions:
   contents: read
 
 jobs:
-  # A run by hand has no readiness check behind it, so it runs one: the same check a release runs, and a block
-  # stops the retag.
-  readiness:
-    name: FIPS Release Readiness
-    if: ${{ inputs.image_digest == '' }}
-    uses: ./.github/workflows/release-readiness-check.yaml
-    permissions:
-      contents: read          # For checkout
-      id-token: write         # OIDC token for the AWS role and the scans
-      checks: write           # For FOSSA/Prisma/Guardian status checks
-      statuses: write         # For FOSSA/Prisma/Guardian commit status
-      pull-requests: write    # For FOSSA PR comments
-      actions: read           # Required by sca-scan-and-guard reusable workflow
-      issues: write           # For github-script admin-bypass permission check
-      packages: read          # Required to pull ghcr.io images
-    with:
-      image: event-management-agent-fips
-      check_sonarqube_hotspots: false
-    secrets: inherit
-
   publish_fips_image:
     name: Publish FIPS Image
-    needs: readiness
-    if: ${{ !cancelled() && (needs.readiness.result == 'success' || needs.readiness.result == 'skipped') }}
     runs-on: ubuntu-latest
     environment: prod          # approval gate; the AWS role trusts only this environment on main
     timeout-minutes: 10
     permissions:
       id-token: write          # OIDC token for the AWS role
-    # One publish of a given version at a time, whether called by release.yaml or run by hand; never cancel one
-    # that is retagging. On the job, not the workflow, so it also applies when release.yaml calls this file.
+    # One publish of a given version at a time; never cancel one that is retagging.
     concurrency:
       group: publish-fips-image-${{ inputs.releaseVersion }}
       cancel-in-progress: false
@@ -70,7 +41,7 @@ jobs:
       VERSION: ${{ inputs.releaseVersion }}
       DRY_RUN: ${{ inputs.dry_run == true }}
       REPO: ${{ github.event.repository.name }}-fips
-      DIGEST: ${{ inputs.image_digest || needs.readiness.outputs.image_digest }}
+      DIGEST: ${{ inputs.image_digest }}
     steps:
       - name: Validate inputs
         run: |
@@ -109,7 +80,12 @@ jobs:
           echo "::add-mask::${REGISTRY%%.*}"
           if ! out=$(aws ecr batch-get-image --repository-name "$REPO" --image-ids imageTag="$VERSION" \
                        --query '[length(images), failures[0].failureCode]' --output text 2>&1); then
-            echo "::error::Could not check ECR for '$REPO:$VERSION': $out"
+            case "$out" in
+              *RepositoryNotFoundException*)
+                echo "::error::ECR repository '$REPO' does not exist. It is created once, outside this workflow." ;;
+              *)
+                echo "::error::Could not check ECR for '$REPO:$VERSION': $out" ;;
+            esac
             exit 1
           fi
           read -r found failure <<< "$out"
@@ -158,12 +134,12 @@ jobs:
   # As release.yaml does for the regular image: the production entry of the manifest row, which Guardian's Jira
   # closer reads. Its own job: the retag is never repeated to retry this, and "Re-run failed jobs" runs it again on
   # its own.
-  # shortcut: records the version this run published, so publishing an older version by hand points the entry back
-  # at it; compare with the newest release tag here if that is ever done on purpose.
+  # shortcut: records the version this run published, so re-running this job in an older release's run points the
+  # entry back at that version; compare with the newest release tag here if that ever happens.
   record_for_guardian:
     name: Record FIPS Image for Guardian
     needs: publish_fips_image
-    if: ${{ !cancelled() && needs.publish_fips_image.result == 'success' && inputs.dry_run != true }}
+    if: ${{ inputs.dry_run != true }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     concurrency:

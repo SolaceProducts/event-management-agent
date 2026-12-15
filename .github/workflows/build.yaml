@@ -6,14 +6,15 @@ on:
       - main
     paths-ignore:
       - '.gitignore'
-      - '.github/**'
       - '**/*.md'
   pull_request:
     types: [opened, synchronize, reopened]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # Only a pull request's older run is cancelled. A release needs the image of its exact commit, so a build on
+  # main is never cancelled by the next push.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read        # For checkout
