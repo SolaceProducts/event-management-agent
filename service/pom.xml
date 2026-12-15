@@ -4,7 +4,7 @@
     <parent>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-parent</artifactId>
-        <version>4.1.1</version>
+        <version>4.1.3</version>
         <relativePath /> <!-- lookup parent from repository -->
     </parent>
     <groupId>com.solace.maas</groupId>
@@ -25,9 +25,6 @@
     </modules>
     <properties>
         <java.version>25</java.version>
-        <!-- CVE-2026-68497/91776/91777/89407/89425: override the SB 4.1.1 BOM Jackson versions (DATAGO-155014, 155015, 155429) -->
-        <jackson-2-bom.version>2.21.8</jackson-2-bom.version>
-        <jackson-bom.version>3.1.8</jackson-bom.version>
         <project.git.directory>${project.basedir}/../.git</project.git.directory>
         <dockerTimestamp>${maven.build.timestamp}</dockerTimestamp>
         <maven.build.timestamp.format>yyyyMMddHHmmss</maven.build.timestamp.format>
@@ -45,10 +42,9 @@
         <org.mapstruct.version>1.5.2.Final</org.mapstruct.version>
         <jacoco.line.percentage>0.8</jacoco.line.percentage>
         <jacoco.plugin.version>0.8.13</jacoco.plugin.version>
-        <camel.version>4.22.2</camel.version>
+        <camel.version>4.22.3</camel.version>
         <mockito-inline.version>5.2.0</mockito-inline.version>
-        <netty.version>4.2.17.Final</netty.version>
-        <tomcat.version>11.0.25</tomcat.version>
+        <netty.version>4.2.22.Final</netty.version>
     </properties>
 
     <dependencyManagement>
@@ -59,12 +55,12 @@
                 <artifactId>commons-lang3</artifactId>
                 <version>3.18.0</version>
             </dependency>
-            <!-- Explicit pin only because FOSSA's analyzer misreads the 4.1.0 BOM's nested
-                 spring-data-commons as 4.0.5; the resolved version is already 4.1.0. -->
+            <!-- Explicit pin only because FOSSA's analyzer misreads the Boot BOM's nested
+                 spring-data-commons; keep this in step with Boot 4.1.3's spring-data 2026.0.3 (4.1.3). -->
             <dependency>
                 <groupId>org.springframework.data</groupId>
                 <artifactId>spring-data-commons</artifactId>
-                <version>4.1.0</version>
+                <version>4.1.3</version>
             </dependency>
             <!-- logback/logstash integration -->
             <dependency>
