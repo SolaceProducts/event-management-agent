@@ -61,12 +61,12 @@ jobs:
           aws-secret-access-key: ${{ secrets.EMA_AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ secrets.EMA_AWS_DEFAULT_REGION }}
       # The FIPS image uses no stored AWS keys: the same role as publish-fips-image.yaml, through GitHub OIDC
-      # (SolaceDev/maas-pipeline-federation; push and pull on event-management-agent-fips only).
+      # (push and pull on this image only).
       - name: Configure AWS credentials (FIPS image)
         if: inputs.image == 'event-management-agent-fips'
         uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
-          role-to-assume: arn:aws:iam::868978040651:role/pipeline/solaceproducts-event-management-agent-fips
+          role-to-assume: ${{ secrets.EMA_FIPS_AWS_ROLE_ARN }}
           role-session-name: gha-${{ github.repository_id }}-${{ github.run_id }}-${{ github.run_attempt }}
           aws-region: us-east-1
 

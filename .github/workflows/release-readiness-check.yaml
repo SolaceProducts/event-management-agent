@@ -4,16 +4,21 @@ run-name: "Release Readiness Check on ${{ github.ref_name }} @ ${{ github.sha }}
 on:
   workflow_call:
     inputs:
+      image:
+        description: "Image to check: the regular image or the FIPS image. Each is its own FOSSA project and Guardian product."
+        type: string
+        required: false
+        default: "event-management-agent"
       git_ref:
         description: "Branch, tag, or SHA to scan. Leave empty to use github.sha (the trigger ref). Useful when the workflow runs on main but you want to validate against a different commit."
         type: string
         required: false
         default: ""
       image_tag:
-        description: "ECR image tag for Prisma to scan. Defaults to 'main' (the floating tag build.yaml publishes on every main build). Override with a specific tag like 'main-1.9.9-SNAPSHOT-abc1234567' to pin to a single commit's image."
+        description: "ECR image tag for Prisma to scan. Empty (the default): the image the build on main pushed for the commit being checked, main-<version>-<short sha>, so the check fails if that commit has no image. Set a tag to check another image."
         type: string
         required: false
-        default: "main"
+        default: ""
       check_only:
         description: "Check-only mode: do not rerun FOSSA/Prisma scans."
         type: boolean
@@ -42,18 +47,28 @@ on:
       guardian_status:
         description: "Guardian gate status"
         value: ${{ jobs.release-readiness-status.outputs.guardian_status }}
+      image_digest:
+        description: "Digest of the image Prisma scanned; empty in check-only mode"
+        value: ${{ jobs.prisma-scan.outputs.image_digest }}
   workflow_dispatch:
     inputs:
+      image:
+        description: "Image to check: the regular image or the FIPS image. Each is its own FOSSA project and Guardian product."
+        type: choice
+        options:
+          - event-management-agent
+          - event-management-agent-fips
+        default: "event-management-agent"
       git_ref:
         description: "Branch, tag, or SHA to scan. Leave empty to use github.sha (the 'Use workflow from' ref). Useful when you want to run the workflow logic from main but validate against a different commit."
         type: string
         required: false
         default: ""
       image_tag:
-        description: "ECR image tag for Prisma to scan. Defaults to 'main' (the floating tag build.yaml publishes on every main build). Override with a specific tag like 'main-1.9.9-SNAPSHOT-abc1234567' to pin to a single commit's image."
+        description: "ECR image tag for Prisma to scan. Empty (the default): the image the build on main pushed for the commit being checked, main-<version>-<short sha>, so the check fails if that commit has no image. Set a tag to check another image."
         type: string
         required: false
-        default: "main"
+        default: ""
       check_only:
         description: "Check-only mode: do not rerun FOSSA/Prisma scans."
         type: boolean
@@ -89,11 +104,10 @@ jobs:
       short_sha: ${{ steps.resolve.outputs.short_sha }}
       image_tag: ${{ steps.resolve.outputs.image_tag }}
     steps:
-      - name: Checkout override ref
-        if: ${{ inputs.git_ref != '' }}
+      - name: Checkout candidate revision
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          ref: ${{ inputs.git_ref }}
+          ref: ${{ inputs.git_ref || github.sha }}
           fetch-depth: 1
           persist-credentials: false
 
@@ -113,6 +127,16 @@ jobs:
           fi
           SHORT_SHA="${COMMIT_SHA:0:10}"
           IMAGE_TAG="$INPUT_IMAGE_TAG"
+          if [[ -z "$IMAGE_TAG" ]]; then
+            # The tag the build on main gives the image of exactly this commit. The floating main tag would be
+            # whatever was built last, which is not necessarily this commit.
+            JAR_VERSION=$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout --file service/application/pom.xml)
+            if [[ ! "$JAR_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]; then
+              echo "::error::Could not read the project version at $COMMIT_SHA (got '$JAR_VERSION')."
+              exit 1
+            fi
+            IMAGE_TAG="main-$JAR_VERSION-$SHORT_SHA"
+          fi
           echo "commit_sha=$COMMIT_SHA" >> "$GITHUB_OUTPUT"
           echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
           echo "image_tag=$IMAGE_TAG" >> "$GITHUB_OUTPUT"
@@ -133,7 +157,7 @@ jobs:
     with:
       git_ref: ${{ needs.resolve-context.outputs.commit_sha }}
       use_vault: false
-      config_file: ".github/workflow-config.json"
+      config_file: ${{ inputs.image == 'event-management-agent-fips' && '.github/workflow-config-fips.json' || '.github/workflow-config.json' }}
       guardian_url: ${{ vars.GUARDIAN_API_URL }}
       additional_scan_params: |
         fossa.revision=${{ needs.resolve-context.outputs.commit_sha }}
@@ -158,6 +182,8 @@ jobs:
       id-token: write         # OIDC token for Guardian upload via twistcli_publish
       checks: write           # For Prisma status checks
       statuses: write         # For Prisma commit status
+    outputs:
+      image_digest: ${{ steps.verify.outputs.image_digest }}
     steps:
       - name: Checkout candidate revision
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -167,41 +193,61 @@ jobs:
           persist-credentials: false
 
       - name: Configure AWS credentials
+        if: inputs.image != 'event-management-agent-fips'
         uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           aws-access-key-id: ${{ secrets.EMA_AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.EMA_AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ secrets.EMA_AWS_DEFAULT_REGION }}
+      # The FIPS image uses no stored AWS keys: the job's GitHub OIDC token is exchanged for a role that may only
+      # push and pull that image. The role's trust requires the session name gha-<repository_id>-*.
+      - name: Configure AWS credentials (FIPS image)
+        if: inputs.image == 'event-management-agent-fips'
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ secrets.EMA_FIPS_AWS_ROLE_ARN }}
+          role-session-name: gha-${{ github.repository_id }}-${{ github.run_id }}-${{ github.run_attempt }}
+          aws-region: us-east-1
 
       - name: Login to Amazon ECR
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@062b18b96a7aff071d4dc91bc00c4c1a7945b076 # v2.0.1
 
       - name: Verify ECR image exists for commit
+        id: verify
         env:
           IMAGE_TAG: ${{ needs.resolve-context.outputs.image_tag }}
           COMMIT_SHA: ${{ needs.resolve-context.outputs.commit_sha }}
-          REPO_NAME: ${{ github.event.repository.name }}
+          REPO_NAME: ${{ inputs.image }}
           AWS_REGION: ${{ secrets.EMA_AWS_DEFAULT_REGION }}
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
         run: |
           set -euo pipefail
-          # Fail fast with a clear message if build.yaml hasn't published
-          # the sha-tagged image for this commit yet. Without this check,
-          # Prisma surfaces a generic twistcli error that's hard to diagnose.
-          if ! aws ecr describe-images \
+          # the registry host starts with the AWS account id; keep it out of this job's log
+          echo "::add-mask::${REGISTRY%%.*}"
+          # Fail fast with a clear message if the build hasn't published
+          # the image yet. Without this check, Prisma surfaces a generic
+          # twistcli error that's hard to diagnose. batch-get-image, not
+          # describe-images: the FIPS image's role may only push and pull.
+          # The digest is what a release promotes, so that a later push of
+          # the tag cannot change what ships.
+          DIGEST=$(aws ecr batch-get-image \
               --repository-name "$REPO_NAME" \
               --image-ids imageTag="$IMAGE_TAG" \
-              --region "$AWS_REGION" >/dev/null 2>&1; then
-            echo "::error::ECR image '${REPO_NAME}:${IMAGE_TAG}' not found. build.yaml must complete for commit ${COMMIT_SHA} before this scan can run."
+              --region "$AWS_REGION" \
+              --query 'images[0].imageId.imageDigest' --output text 2>/dev/null) || DIGEST=""
+          if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::ECR image '${REPO_NAME}:${IMAGE_TAG}' not found: commit ${COMMIT_SHA} has no image. Its build on main must finish, or be run, before this commit can be checked or released."
             exit 1
           fi
           echo "Confirmed ECR image: ${REPO_NAME}:${IMAGE_TAG}"
+          echo "image_digest=$DIGEST" >> "$GITHUB_OUTPUT"
 
       - name: Run Prisma Cloud scan
-        uses: SolaceDev/solace-public-workflows/prisma-cloud-scan@668d31d070ebdbbb5d6f2bdd13d406697055ae3c # main
+        uses: SolaceDev/solace-public-workflows/prisma-cloud-scan@aca1bfa678b64bc82217b58b396c5a8279b559b1
         with:
           image_registry: ${{ steps.login-ecr.outputs.registry }}
-          image_repo: ${{ github.event.repository.name }}
+          image_repo: ${{ inputs.image }}
           image_tag: ${{ needs.resolve-context.outputs.image_tag }}
           pcc_console_url: ${{ secrets.PRISMACLOUD_CONSOLE_URL }}
           pcc_user: ${{ secrets.PRISMA_ACCESS_KEY }}
@@ -293,10 +339,11 @@ jobs:
     steps:
       - name: Synchronize Guardian DB
         if: ${{ !fromJSON(inputs.check_only) }}
-        uses: SolaceDev/solace-public-workflows/guardian-db-sync@668d31d070ebdbbb5d6f2bdd13d406697055ae3c # main
+        uses: SolaceDev/solace-public-workflows/guardian-db-sync@aca1bfa678b64bc82217b58b396c5a8279b559b1
         with:
           guardian-url: ${{ secrets.GUARDIAN_API_URL }}
           guardian-key: ${{ secrets.GUARDIAN_API_TOKEN || secrets.GUARDIAN_API_KEY }}
+          product-name: ${{ inputs.image }}
           # product-full-version = SHA (per-commit upload identity)
           product-full-version: ${{ needs.resolve-context.outputs.commit_sha }}
           unifiers: "fossa,prisma"
@@ -305,13 +352,13 @@ jobs:
       - name: Evaluate Guardian vulnerability gate
         id: gate
         continue-on-error: true
-        uses: SolaceDev/solace-public-workflows/guardian-vulnerability-gate@d5f7fde8d5a1b5c382afd44d6fcadaaee936d80d # main
+        uses: SolaceDev/solace-public-workflows/guardian-vulnerability-gate@aca1bfa678b64bc82217b58b396c5a8279b559b1
         with:
           guardian-url: ${{ secrets.GUARDIAN_API_URL }}
           guardian-key: ${{ secrets.GUARDIAN_API_TOKEN || secrets.GUARDIAN_API_KEY }}
           # product-version = branch line ('main'); accepted exceptions
           # accumulate across commits on this line, so the gate has history.
-          product-name: event-management-agent
+          product-name: ${{ inputs.image }}
           fail-on-blocked: "true"
 
       - name: Capture Guardian status
