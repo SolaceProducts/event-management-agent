@@ -28,7 +28,7 @@ permissions:
 jobs:
   fossa_scan:
     name: FOSSA Scan
-    uses: SolaceDev/solace-public-workflows/.github/workflows/sca-scan-and-guard.yaml@main
+    uses: SolaceDev/solace-public-workflows/.github/workflows/sca-scan-and-guard.yaml@f927edecfd944424599930aa311cba3d7a2fc6a5
     with:
       use_vault: false
       config_file: '.github/workflow-config.json'
