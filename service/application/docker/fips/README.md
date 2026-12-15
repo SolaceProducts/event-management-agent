@@ -30,6 +30,8 @@ Each check fails the build. All run in `Dockerfile.fips` unless the table says o
 | Image packages | The built image's packages differ from the base image's, which the FIPS modules check read, or a file of a module's package changed (`rpm -V`) | `check-fips-image.sh` |
 | OS release, OpenSSL use and Go builds | Red Hat's `check-payload` finds a problem in the built image | `check-payload.sh` |
 | Go binaries start in FIPS-only mode | `tofu` or the provider fails to start with `GODEBUG=fips140=only` | `check-fips-image.sh` |
+| Java settings | Java, started through the image's start command, doesn't get the TLS group limit or the heap setting, or offers ChaCha20 (the FIPS crypto policy isn't in effect) | `check-fips-image.sh` |
+| Java in FIPS mode | With `fips_enabled` simulated, Java has no `SunPKCS11-FIPS` provider (a bad strict-mode block drops it), offers MD5, DES or RC4 (strict mode isn't in effect), or the permissive switch doesn't bring MD5 back | `check-fips-image.sh` |
 
 `check-allowlist.py` runs the list and record checks; its tests (`test_check_allowlist.py`) run first in every build.
 
@@ -39,7 +41,7 @@ The image keeps what the checks read in `/opt/ema/fips/`: the Go build info (`bu
 
 - **Module versions against certificates.** The record holds both versions, and the build prints a NOTE when they differ, but doesn't fail. Today the four Red Hat modules in the image report versions other than the ones their certificates cover: see `version` and `certified_version` in `fips-modules.toml`.
 - **Certificate status.** A certificate can become Historical with no change to this repo; nothing here watches for that.
-- **Java's FIPS behaviour.** Red Hat OpenJDK enters FIPS mode only on a host with FIPS enabled, which the build machine isn't, so the build doesn't run the JVM in FIPS mode.
+- **Java's FIPS behaviour on a real FIPS node.** Red Hat OpenJDK enters FIPS mode only when `/proc/sys/crypto/fips_enabled` is 1. `check-fips-image.sh` mounts a file holding 1 there, which puts Java in FIPS mode, but the host stays a regular one, and no TLS connection is made. EMA's TLS connections in FIPS mode are tested only on a FIPS cluster.
 - **What a native library does.** The jar check knows libraries by file name. A library on the list that started doing crypto under the same name would pass.
 - **Native libraries in other archive formats.** The jar check opens nested jars and zips, of any name, but not other formats such as tar or gzip.
 - **The kernel's crypto module.** A container uses the host's kernel, so its FIPS module is the host's, not the image's.

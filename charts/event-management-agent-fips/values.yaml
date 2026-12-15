@@ -59,7 +59,8 @@ probes:
     periodSeconds: 10
     failureThreshold: 3
 
-# Java's heap is 25% of the memory limit (about 512Mi with 2Gi). If EMA runs out of memory, raise the limit.
+# Java's heap is 60% of the memory limit (about 1.2Gi with 2Gi); the rest is for Java's other memory and for config
+# push. If EMA runs out of memory, raise the limit.
 resources:
   requests:
     cpu: 250m
