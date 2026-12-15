@@ -32,9 +32,20 @@ jobs:
     uses: ./.github/workflows/release-readiness-check.yaml
     secrets: inherit
 
+  fips_readiness:
+    name: FIPS Release Readiness
+    # The same readiness check, for the FIPS image built from this commit, as its own FOSSA project and Guardian
+    # product. SonarQube is the source's, which release_readiness already checks.
+    # Nothing is built or retagged here; publish_fips promotes the image this scanned, by digest.
+    uses: ./.github/workflows/release-readiness-check.yaml
+    with:
+      image: event-management-agent-fips
+      check_sonarqube_hotspots: false
+    secrets: inherit
+
   maven_release:
     name: Maven Release
-    needs: release_readiness
+    needs: [release_readiness, fips_readiness]
     runs-on: ubuntu-latest
     environment: prod
     outputs:
@@ -116,7 +127,7 @@ jobs:
 
   publish:
     name: Publish Release
-    needs: maven_release
+    needs: [release_readiness, maven_release]
     # Skip the entire publish job on a dry run — the publish job is where
     # the GitHub release, ECR retag, and manifest DB write happen, and the
     # checkout step depends on the tag that maven_release would have pushed
@@ -167,9 +178,11 @@ jobs:
         uses: aws-actions/amazon-ecr-login@2f9f10ea3fa2eed41ac443fee8bfbd059af2d0a4 # v1.6.0
       - name: ECR Docker Image Release
         run: |
+          # The image the readiness check scanned, by digest: the one built from the commit this release runs on,
+          # whatever the main tag points at by now.
           MANIFEST=$(aws ecr batch-get-image --repository-name ${{ github.event.repository.name }} \
-          --image-ids imageTag=main --region ${{ secrets.EMA_AWS_DEFAULT_REGION }} --output json \
-          | jq --raw-output '.images[].imageManifest')
+          --image-ids imageDigest=${{ needs.release_readiness.outputs.image_digest }} --region ${{ secrets.EMA_AWS_DEFAULT_REGION }} --output json \
+          | jq --raw-output '.images[0].imageManifest')
 
           aws ecr put-image --repository-name ${{ github.event.repository.name }} \
             --image-tag ${{ needs.maven_release.outputs.version }} \
@@ -188,16 +201,17 @@ jobs:
 
   publish_fips:
     name: Publish FIPS Image
-    needs: maven_release
-    # Every release ships event-management-agent-fips:<version> next to the regular image. Its own job, so a
-    # failure here leaves the regular release in place (the run turns red); re-run it on its own with
-    # publish-fips-image.yaml's workflow_dispatch for the same version. On a dry run it builds and checks the
-    # image from the current commit and pushes nothing.
+    needs: [fips_readiness, maven_release]
+    # Every release ships event-management-agent-fips:<version> next to the regular image: the image
+    # fips_readiness scanned, retagged. Its own job, so a failure here leaves the regular release in place (the run
+    # turns red); re-run it on its own with publish-fips-image.yaml's workflow_dispatch for the same version. On a
+    # dry run it checks that the image is there and retags nothing.
     if: ${{ needs.maven_release.result == 'success' }}
     uses: ./.github/workflows/publish-fips-image.yaml
     with:
       releaseVersion: ${{ github.event.inputs.releaseVersion }}
       dry_run: ${{ inputs.dry_run }}
+      image_digest: ${{ needs.fips_readiness.outputs.image_digest }}
     secrets: inherit
 
   publish_helm_chart:
@@ -215,7 +229,7 @@ jobs:
 
   dry-run-summary:
     name: Dry Run Summary
-    needs: [release_readiness, maven_release]
+    needs: [release_readiness, fips_readiness, maven_release]
     # Replaces the publish job on a dry run so the user gets a clear
     # readable summary of what would have happened in a real release.
     # Runs even if maven_release failed for non-Maven reasons (checkout,
@@ -234,6 +248,7 @@ jobs:
           PRISMA_STATUS: ${{ needs.release_readiness.outputs.prisma_status }}
           SONAR_STATUS: ${{ needs.release_readiness.outputs.sonarqube_hotspots_status }}
           GUARDIAN_STATUS: ${{ needs.release_readiness.outputs.guardian_status }}
+          FIPS_READINESS_RESULT: ${{ needs.fips_readiness.result }}
           MAVEN_RELEASE_RESULT: ${{ needs.maven_release.result }}
         run: |
           if [[ "$VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
@@ -254,15 +269,16 @@ jobs:
             echo "- Prisma: \`$PRISMA_STATUS\`"
             echo "- SonarQube Hotspots: \`$SONAR_STATUS\`"
             echo "- Guardian: \`$GUARDIAN_STATUS\`"
+            echo "- FIPS image readiness (FOSSA, Prisma, Guardian): \`$FIPS_READINESS_RESULT\`"
             echo ""
             echo "### Maven Release: \`$MAVEN_RELEASE_RESULT\` (actual release commands stubbed)"
             echo ""
             echo "### Publish steps that would have run for version \`$VERSION\`:"
             echo ""
             echo "1. **Create GitHub Release** \`$TAG\` with generated changelog + JAR artifact"
-            echo "2. **ECR retag** \`$REPO_NAME:main\` → \`$REPO_NAME:$VERSION\`"
+            echo "2. **ECR retag** of the image Release Readiness scanned → \`$REPO_NAME:$VERSION\`"
             echo "3. **Update Release Manifest DB** with squad=event-portal, version=$VERSION, sha=${{ github.sha }}"
-            echo "4. **FIPS image**: build from the released jar, Prisma scan + Guardian gate, push \`$REPO_NAME-fips:$VERSION\` to ECR (on this dry run, the Publish FIPS Image job builds and checks it from this commit: see that job's result)"
+            echo "4. **FIPS image**: ECR retag of the image FIPS Release Readiness scanned → \`$REPO_NAME-fips:$VERSION\` (on this dry run, the Publish FIPS Image job checks the image is there and retags nothing: see that job's result)"
             echo "5. **FIPS Helm chart**: package from tag \`$TAG\`, push chart \`$VERSION\` of \`$REPO_NAME-fips\` to \`oci://ghcr.io/solaceproducts/charts\` (on this dry run, the Publish Helm Chart job lints and packages it from this commit and checks ghcr.io: see that job's result)"
           } >> "$GITHUB_STEP_SUMMARY"
           echo "::warning::DRY RUN — publish job skipped. See workflow run summary for details."

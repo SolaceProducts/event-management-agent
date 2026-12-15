@@ -1,7 +1,9 @@
 name: Build FIPS Image
-# Builds the FIPS image (service/application/docker/Dockerfile.fips) and checks that it starts.
-# Build only: nothing is pushed. The FIPS checks run inside the image build (see Dockerfile.fips), then Red Hat's
-# check-payload scans the built image.
+# Builds the FIPS image (service/application/docker/Dockerfile.fips) and checks that it starts. The FIPS checks run
+# inside the image build (see Dockerfile.fips), then Red Hat's check-payload scans the built image.
+# It does for the FIPS image what build.yaml does for the regular one: a FOSSA scan in its own job, into the FIPS
+# image's own FOSSA project; on a push to main, a Prisma scan and a push to ECR as event-management-agent-fips:main,
+# the image a release promotes (publish-fips-image.yaml); then the entry Guardian's nightly scan reads.
 # PRs run it only when they touch the image; main and the daily run check everything, because the vulnerability
 # database changes without a PR. A failed scheduled run notifies whoever last edited the cron line.
 on:
@@ -29,17 +31,48 @@ permissions:
   contents: read
 
 jobs:
+  # The source scan build.yaml runs, recorded in the FIPS image's own FOSSA project and Guardian product.
+  fossa_scan:
+    name: FOSSA Scan
+    if: ${{ github.event_name != 'schedule' }}
+    uses: SolaceDev/solace-public-workflows/.github/workflows/sca-scan-and-guard.yaml@main
+    permissions:
+      contents: read          # For checkout in reusable workflow
+      packages: read          # To pull fossa-guard composite action image from ghcr.io
+      pull-requests: write    # For FOSSA PR comments
+      id-token: write         # Required by sca-scan-and-guard reusable workflow
+      actions: read           # Required by sca-scan-and-guard reusable workflow
+      checks: write           # For FOSSA status checks
+      statuses: write         # For FOSSA commit status
+    with:
+      use_vault: false
+      config_file: '.github/workflow-config-fips.json'
+    secrets:
+      FOSSA_API_KEY: ${{ secrets.FOSSA_API_KEY }}
+
   build_fips_image:
     name: Build FIPS Image
     runs-on: ubuntu-latest
+    # as build.yaml: the AWS role that pushes trusts build_main, which only main may use
+    environment: ${{ github.ref == 'refs/heads/main' && 'build_main' || 'build_pr' }}
     timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write          # OIDC token for the AWS role that pushes the image (main only)
+    outputs:
+      image_tag: ${{ steps.tag.outputs.image_tag }}
     env:
       IMAGE: event-management-agent-fips:ci
+      REPO: ${{ github.event.repository.name }}-fips
+      # As build.yaml: a run on main pushes, so a commit whose image is missing can be built by hand. The daily
+      # run does not: it would replace the commit's image with a rebuild.
+      PUSH: ${{ github.ref == 'refs/heads/main' && github.event_name != 'schedule' }}
     steps:
       - uses: actions/checkout@f43a0e5ff2bd294095638e18286ca9a3d1956744 # v3.6.0
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           lfs: true
+          persist-credentials: false
       - name: Set up JDK 25
         uses: actions/setup-java@17f84c3641ba7b8f6deff6309fc4c864478f5d62 # v3.14.1
         with:
@@ -63,6 +96,7 @@ jobs:
           JAR_VERSION=$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout --file ../pom.xml)
           JAR_FILE="event-management-agent-${JAR_VERSION}.jar"
           cp "../target/${JAR_FILE}" .
+          echo "JAR_VERSION=$JAR_VERSION" >> "$GITHUB_ENV"
           # plain progress and a copy of the log, so the Summary step can show the FIPS checks' output
           docker build . -f Dockerfile.fips -t "$IMAGE" --platform linux/amd64 --progress=plain \
             --build-arg JAR_FILE="${JAR_FILE}" \
@@ -78,6 +112,62 @@ jobs:
         id: check_payload
         working-directory: service/application/docker
         run: ./check-payload.sh "$IMAGE" "$RUNNER_TEMP/check-payload"
+      # Only a build of main is pushed, and never the daily run's.
+      # No stored AWS keys: the job's GitHub OIDC token is exchanged for a role that may only push and pull this
+      # image. The role's trust requires the session name gha-<repository_id>-*.
+      - name: Configure AWS credentials
+        if: env.PUSH == 'true'
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ secrets.EMA_FIPS_AWS_ROLE_ARN }}
+          role-session-name: gha-${{ github.repository_id }}-${{ github.run_id }}-${{ github.run_attempt }}
+          aws-region: us-east-1
+      - name: Login to Amazon ECR
+        if: env.PUSH == 'true'
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@2f9f10ea3fa2eed41ac443fee8bfbd059af2d0a4 # v1.6.0
+      # The regular image's tags: main, which a release promotes, and one per commit.
+      - name: Tag for ECR
+        id: tag
+        if: env.PUSH == 'true'
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        run: |
+          # the registry host starts with the AWS account id; keep it out of this job's log
+          echo "::add-mask::${REGISTRY%%.*}"
+          TAG="main-$JAR_VERSION-${GITHUB_SHA:0:10}"
+          docker tag "$IMAGE" "$REGISTRY/$REPO:$TAG"
+          docker tag "$IMAGE" "$REGISTRY/$REPO:main"
+          echo "image_tag=$TAG" >> "$GITHUB_OUTPUT"
+      # Sends the build's findings to Guardian (product event-management-agent-fips). Informational here: the
+      # release is what Guardian gates, so a scan that fails never fails the build.
+      - name: Prisma Scan
+        if: env.PUSH == 'true'
+        continue-on-error: true
+        uses: SolaceDev/solace-public-workflows/prisma-cloud-scan@aca1bfa678b64bc82217b58b396c5a8279b559b1
+        with:
+          image_registry: ${{ steps.login-ecr.outputs.registry }}
+          image_repo: ${{ env.REPO }}
+          image_tag: ${{ steps.tag.outputs.image_tag }}
+          skip_image_pull: "true"
+          create_status_check: "false"
+          write_step_summary: "false"
+          pcc_console_url: ${{ secrets.PRISMACLOUD_CONSOLE_URL }}
+          pcc_user: ${{ secrets.PRISMA_ACCESS_KEY }}
+          pcc_pass: ${{ secrets.PRISMA_ACCESS_KEY_SECRET }}
+          twistcli_publish: "true"
+          guardian_url: ${{ secrets.GUARDIAN_API_URL }}
+          guardian_key: ${{ secrets.GUARDIAN_API_TOKEN || secrets.GUARDIAN_API_KEY }}
+          guardian_product_full_version: ${{ github.sha }}
+      - name: Push to ECR
+        if: env.PUSH == 'true'
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          TAG: ${{ steps.tag.outputs.image_tag }}
+        run: |
+          docker push --quiet "$REGISTRY/$REPO:$TAG"
+          docker push --quiet "$REGISTRY/$REPO:main"
+
       - name: Summary
         if: always()
         working-directory: service/application/docker
@@ -90,3 +180,35 @@ jobs:
             ./fips-check-summary.sh build "$RUNNER_TEMP/fips-build.log" "$BUILD_OUTCOME"
             ./fips-check-summary.sh check-payload "$RUNNER_TEMP/check-payload" "$CHECK_PAYLOAD_OUTCOME"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # As build.yaml: the dev entry Guardian's nightly scan reads to rescan the image this build pushed.
+  report_to_guardian:
+    name: Report to Guardian
+    needs: [fossa_scan, build_fips_image]
+    if: ${{ needs.build_fips_image.outputs.image_tag != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      id-token: write          # OIDC token for the manifest role
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ secrets.MANIFEST_AWS_ROLE_ARN }}
+          aws-region: us-east-1
+      # A merge: only the attributes in the item are written.
+      - name: Update solace-cloud-manifest
+        uses: SolaceDev/solace-public-workflows/.github/actions/update-manifest@aca1bfa678b64bc82217b58b396c5a8279b559b1
+        with:
+          table_name: solace-cloud-manifest
+          item: |
+            {
+              "squad": "event-portal",
+              "repository": "${{ github.event.repository.name }}-fips",
+              "dev": {
+                "sha": "${{ github.sha }}",
+                "version": "${{ github.ref_name }}",
+                "image_tag": "${{ needs.build_fips_image.outputs.image_tag }}"
+              },
+              "prisma_cloud": ["dev", "production"]
+            }

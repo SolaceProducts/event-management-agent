@@ -1,0 +1,22 @@
+{
+  "sca_scanning": {
+    "enabled": true,
+    "fossa": {
+      "policy": {
+        "mode": "BLOCK",
+        "block_on": ["policy_conflict", "unlicensed_dependency"]
+      },
+      "vulnerability": {
+        "mode": "REPORT",
+        "block_on": ["critical", "high"]
+      },
+      "project_id": "SolaceProducts_event-management-agent-fips",
+      "team": null,
+      "labels": [""]
+    }
+  },
+  "build": {
+    "squad": "event-portal",
+    "service_name": "event-management-agent-fips"
+  }
+}

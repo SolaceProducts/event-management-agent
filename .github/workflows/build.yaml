@@ -124,6 +124,26 @@ jobs:
               exit 1 ;;
           esac
           echo "image_tag=main-$JAR_VERSION-$SHORT_GIT_SHA" >> "$GITHUB_OUTPUT"
+      # Sends the build's findings to Guardian with the build, as build-fips-image.yaml does for the FIPS image.
+      # Informational here: the release is what Guardian gates, so a scan that fails never fails the build.
+      - name: Prisma Scan
+        if: env.DOCKER_PUSH=='true'
+        continue-on-error: true
+        uses: SolaceDev/solace-public-workflows/prisma-cloud-scan@aca1bfa678b64bc82217b58b396c5a8279b559b1
+        with:
+          image_registry: ${{ steps.login-ecr.outputs.registry }}
+          image_repo: ${{ github.event.repository.name }}
+          image_tag: ${{ steps.docker_build_push.outputs.image_tag }}
+          skip_image_pull: "true"
+          create_status_check: "false"
+          write_step_summary: "false"
+          pcc_console_url: ${{ secrets.PRISMACLOUD_CONSOLE_URL }}
+          pcc_user: ${{ secrets.PRISMA_ACCESS_KEY }}
+          pcc_pass: ${{ secrets.PRISMA_ACCESS_KEY_SECRET }}
+          twistcli_publish: "true"
+          guardian_url: ${{ secrets.GUARDIAN_API_URL }}
+          guardian_key: ${{ secrets.GUARDIAN_API_TOKEN || secrets.GUARDIAN_API_KEY }}
+          guardian_product_full_version: ${{ github.sha }}
       - name: Deploy Artifacts
         if: env.GITHUB_PACKAGES_DEPLOY=='true'
         env:
@@ -174,7 +194,7 @@ jobs:
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
-          role-to-assume: arn:aws:iam::868978040651:role/github-solace-cloud-manifest-rw
+          role-to-assume: ${{ secrets.MANIFEST_AWS_ROLE_ARN }}
           aws-region: us-east-1
 
       - name: Update solace-cloud-manifest
