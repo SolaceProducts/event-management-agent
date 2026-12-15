@@ -244,7 +244,7 @@ jobs:
           echo "image_digest=$DIGEST" >> "$GITHUB_OUTPUT"
 
       - name: Run Prisma Cloud scan
-        uses: SolaceDev/solace-public-workflows/prisma-cloud-scan@aca1bfa678b64bc82217b58b396c5a8279b559b1
+        uses: SolaceDev/solace-public-workflows/prisma-cloud-scan@10dabe7323614ed42f5b17e9a306d0e88b1ce72b # main
         with:
           image_registry: ${{ steps.login-ecr.outputs.registry }}
           image_repo: ${{ inputs.image }}
@@ -339,7 +339,7 @@ jobs:
     steps:
       - name: Synchronize Guardian DB
         if: ${{ !fromJSON(inputs.check_only) }}
-        uses: SolaceDev/solace-public-workflows/guardian-db-sync@aca1bfa678b64bc82217b58b396c5a8279b559b1
+        uses: SolaceDev/solace-public-workflows/guardian-db-sync@10dabe7323614ed42f5b17e9a306d0e88b1ce72b # main
         with:
           guardian-url: ${{ secrets.GUARDIAN_API_URL }}
           guardian-key: ${{ secrets.GUARDIAN_API_TOKEN || secrets.GUARDIAN_API_KEY }}
@@ -352,7 +352,7 @@ jobs:
       - name: Evaluate Guardian vulnerability gate
         id: gate
         continue-on-error: true
-        uses: SolaceDev/solace-public-workflows/guardian-vulnerability-gate@aca1bfa678b64bc82217b58b396c5a8279b559b1
+        uses: SolaceDev/solace-public-workflows/guardian-vulnerability-gate@10dabe7323614ed42f5b17e9a306d0e88b1ce72b # main
         with:
           guardian-url: ${{ secrets.GUARDIAN_API_URL }}
           guardian-key: ${{ secrets.GUARDIAN_API_TOKEN || secrets.GUARDIAN_API_KEY }}

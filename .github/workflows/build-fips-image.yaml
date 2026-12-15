@@ -148,7 +148,7 @@ jobs:
       - name: Prisma Scan
         if: env.PUSH == 'true'
         continue-on-error: true
-        uses: SolaceDev/solace-public-workflows/prisma-cloud-scan@aca1bfa678b64bc82217b58b396c5a8279b559b1
+        uses: SolaceDev/solace-public-workflows/prisma-cloud-scan@10dabe7323614ed42f5b17e9a306d0e88b1ce72b # main
         with:
           image_registry: ${{ steps.login-ecr.outputs.registry }}
           image_repo: ${{ env.REPO }}
@@ -202,7 +202,7 @@ jobs:
           aws-region: us-east-1
       # A merge: only the attributes in the item are written.
       - name: Update solace-cloud-manifest
-        uses: SolaceDev/solace-public-workflows/.github/actions/update-manifest@aca1bfa678b64bc82217b58b396c5a8279b559b1
+        uses: SolaceDev/solace-public-workflows/.github/actions/update-manifest@10dabe7323614ed42f5b17e9a306d0e88b1ce72b # main
         with:
           table_name: solace-cloud-manifest
           item: |
