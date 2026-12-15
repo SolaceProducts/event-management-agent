@@ -16,7 +16,8 @@
 # provisioner or encryption block), not on anything EMA enforces.
 # Reasons that rest on an environment variable are weaker. EMA passes tofu only TF_VAR_ variables from the command,
 # but tofu inherits the pod's environment, so a customer who sets OTEL_TRACES_EXPORTER=otlp or TF_ENCRYPTION in the
-# pod turns that code on without any change in EMA.
+# pod turns that code on without any change in EMA, and one who sets TF_CLI_CONFIG_FILE replaces the image's
+# .terraformrc with their own file.
 
 # Reviewed for OpenTofu v1.13.10
 tofu GO-2026-5932 golang.org/x/crypto Not called: tofu doesn't import golang.org/x/crypto/openpgp (it uses ProtonMail's openpgp)
@@ -39,5 +40,5 @@ tofu GO-2026-6974 go.opentelemetry.io/otel/sdk Tracing code; tofu turns tracing 
 tofu GO-2026-6974 go.opentelemetry.io/otel/sdk/log Tracing code; tofu turns tracing on only when OTEL_TRACES_EXPORTER=otlp, which EMA doesn't set
 tofu GO-2026-6974 go.opentelemetry.io/otel/trace Tracing code; tofu turns tracing on only when OTEL_TRACES_EXPORTER=otlp, which EMA doesn't set
 tofu GO-2026-6975 go.opentelemetry.io/otel Not called: baggage parsing; tracing is also off unless OTEL_TRACES_EXPORTER=otlp, which EMA doesn't set
-tofu GO-2026-7051 golang.org/x/net Hostname conversion (IDNA), on every run: tofu normalizes the CLI config's host names and provider source addresses. In EMA's use those are the image's .terraformrc and the solacebroker address in Event Portal's config, short valid names; the advisory needs a long, invalid one. Other callers (backends, key providers) need init or an encryption block; see the header
+tofu GO-2026-7051 golang.org/x/net Hostname conversion (IDNA), on every run: tofu normalizes the CLI config's host names and provider source addresses. In EMA's use those are the image's .terraformrc (unless the pod sets TF_CLI_CONFIG_FILE) and the solacebroker address in Event Portal's config, short valid names; the advisory needs a long, invalid one. Other callers (backends, key providers) need init or an encryption block; see the header. Allowed, not fixed with go get x/net@v0.64.0: the regular image runs upstream's tofu binary, and upstream hasn't tested this pairing
 tofu GO-2026-7052 golang.org/x/net Not called: HTTP/2 server trailer handling; tofu is only an HTTP/2 client
