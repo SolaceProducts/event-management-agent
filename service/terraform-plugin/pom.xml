@@ -11,7 +11,7 @@
         <maven.compiler.source>25</maven.compiler.source>
         <maven.compiler.target>25</maven.compiler.target>
         <lombok.version>1.18.46</lombok.version>
-        <spring-boot.version>4.1.1</spring-boot.version>
+        <spring-boot.version>4.1.3</spring-boot.version>
         <jupiter.version>6.0.3</jupiter.version>
         <commons-collections4.version>4.4</commons-collections4.version>
         <snakeyaml.version>2.0</snakeyaml.version>
@@ -28,24 +28,24 @@
             <dependency>
                 <groupId>org.apache.tomcat.embed</groupId>
                 <artifactId>tomcat-embed-core</artifactId>
-                <version>11.0.25</version>
+                <version>11.0.27</version>
             </dependency>
             <dependency>
                 <groupId>org.apache.tomcat.embed</groupId>
                 <artifactId>tomcat-embed-el</artifactId>
-                <version>11.0.25</version>
+                <version>11.0.27</version>
             </dependency>
             <dependency>
                 <groupId>org.apache.tomcat.embed</groupId>
                 <artifactId>tomcat-embed-websocket</artifactId>
-                <version>11.0.25</version>
+                <version>11.0.27</version>
             </dependency>
             <!-- terraform-plugin has no Spring Boot parent; Netty arrives transitively via plugin → reactor-netty.
-                 Pinned to 4.2.16 — SB 4.1.0's default 4.2.15 still has HIGH netty CVEs (CVE-2026-56816 et al.). -->
+                 Pinned to 4.2.22 — SB 4.1.3's default 4.2.20 still has netty CVEs (CVE-2026-147420 et al., DATAGO-166464). -->
             <dependency>
                 <groupId>io.netty</groupId>
                 <artifactId>netty-bom</artifactId>
-                <version>4.2.17.Final</version>
+                <version>4.2.22.Final</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>

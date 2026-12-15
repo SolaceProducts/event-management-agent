@@ -19,10 +19,10 @@
         <!-- Fix CVE-2026-35554 (HIGH 8.7, producer race) + CVE-2026-33558 (MEDIUM 5.3, debug log info leak):
              Kafka 3.9.1 → 3.9.2. Patch release on the 3.9.x LTS line; no API changes. -->
         <kafka-clients.version>3.9.2</kafka-clients.version>
-        <spring-boot.version>4.1.1</spring-boot.version>
+        <spring-boot.version>4.1.3</spring-boot.version>
         <commons-collections4.version>4.4</commons-collections4.version>
         <jupiter.version>6.0.3</jupiter.version>
-        <camel.version>4.22.2</camel.version>
+        <camel.version>4.22.3</camel.version>
         <aws-msk-iam-auth.version>2.0.3</aws-msk-iam-auth.version>
         <snakeyaml.version>2.0</snakeyaml.version>
         <jackson-dataformat-cbor.version>2.21.2</jackson-dataformat-cbor.version>
@@ -54,25 +54,25 @@
             <dependency>
                 <groupId>org.apache.tomcat.embed</groupId>
                 <artifactId>tomcat-embed-core</artifactId>
-                <version>11.0.25</version>
+                <version>11.0.27</version>
             </dependency>
             <dependency>
                 <groupId>org.apache.tomcat.embed</groupId>
                 <artifactId>tomcat-embed-el</artifactId>
-                <version>11.0.25</version>
+                <version>11.0.27</version>
             </dependency>
             <dependency>
                 <groupId>org.apache.tomcat.embed</groupId>
                 <artifactId>tomcat-embed-websocket</artifactId>
-                <version>11.0.25</version>
+                <version>11.0.27</version>
             </dependency>
             <!-- No SB parent, so netty isn't managed here; awssdk:netty-nio-client would otherwise pull
-                 its own older netty. Pin to 4.2.17 to match the app and clear CVE-2026-75595/-75596
+                 its own older netty. Pin to 4.2.22 to match the app (clears CVE-2026-75595/-75596 and DATAGO-166462..166468)
                  (netty-handler, DATAGO-152127). Review on awssdk upgrades. -->
             <dependency>
                 <groupId>io.netty</groupId>
                 <artifactId>netty-bom</artifactId>
-                <version>4.2.17.Final</version>
+                <version>4.2.22.Final</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
