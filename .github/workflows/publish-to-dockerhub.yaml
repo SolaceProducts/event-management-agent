@@ -53,20 +53,12 @@ jobs:
             exit 1
           fi
 
+      # No stored AWS keys: the job's GitHub OIDC token is exchanged for a role that may only pull the image being
+      # published. The role's trust requires the session name gha-<repository_id>-*.
       - name: Configure AWS credentials
-        if: inputs.image == 'event-management-agent'
-        uses: aws-actions/configure-aws-credentials@5fd3084fc36e372ff1fff382a39b10d03659f355  # v2.2.0
-        with:
-          aws-access-key-id: ${{ secrets.EMA_AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.EMA_AWS_SECRET_ACCESS_KEY }}
-          aws-region: ${{ secrets.EMA_AWS_DEFAULT_REGION }}
-      # The FIPS image uses no stored AWS keys: the same role as publish-fips-image.yaml, through GitHub OIDC
-      # (push and pull on this image only).
-      - name: Configure AWS credentials (FIPS image)
-        if: inputs.image == 'event-management-agent-fips'
         uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
-          role-to-assume: ${{ secrets.EMA_FIPS_AWS_ROLE_ARN }}
+          role-to-assume: ${{ inputs.image == 'event-management-agent-fips' && secrets.EMA_FIPS_AWS_ROLE_ARN || secrets.EMA_PROD_PULL_AWS_ROLE_ARN }}
           role-session-name: gha-${{ github.repository_id }}-${{ github.run_id }}-${{ github.run_attempt }}
           aws-region: us-east-1
 
