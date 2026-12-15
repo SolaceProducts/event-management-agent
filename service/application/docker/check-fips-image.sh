@@ -50,10 +50,21 @@ if grep -q 'CHACHA20' <<< "$out"; then echo "FAIL: Java offers ChaCha20, so the 
 echo "Java FIPS settings OK"
 
 # Java in FIPS mode. Red Hat OpenJDK switches to FIPS mode when /proc/sys/crypto/fips_enabled is 1, so a file holding 1
-# mounted over it does that on any machine. Docker's runtime (runc) refuses mounts inside /proc; Podman with crun
-# allows them, and GitHub's Ubuntu runners have both. In strict mode Java must have the SunPKCS11-FIPS provider (a bad
-# disabledMechanisms block drops it without an error) without MD5, DES or RC4; the permissive switch brings MD5 back.
+# mounted over it does that on a non-FIPS machine. Docker's runtime (runc) refuses mounts inside /proc; Podman with
+# crun allows them. In strict mode Java must have the SunPKCS11-FIPS provider (a bad disabledMechanisms block drops it
+# without an error) without MD5, DES or RC4; the permissive switch brings MD5 back.
+# The mount needs a kernel that has /proc/sys/crypto. GitHub's hosted runners don't, and nothing else works there:
+# without the file, Java ignores -D__redhat_fips__=true, and NSS refuses to start its FIPS module if Java's FIPS
+# settings are loaded directly. So on such a machine this check is skipped with a NOTE; it runs on a Podman machine
+# with that directory (Podman Desktop's VM has it) and a FIPS node runs it for real.
 podman image exists "$IMAGE" || docker save "$IMAGE" | podman load -q
+proc_crypto=$(podman run --rm --entrypoint sh "$IMAGE" -c '[ -e /proc/sys/crypto/fips_enabled ] && echo yes || echo no') ||
+  true # the case below fails on anything but yes or no; podman's own errors go to the log
+case "$proc_crypto" in
+  no) echo "NOTE: Java in FIPS mode not checked: this machine's kernel has no /proc/sys/crypto/fips_enabled"; exit 0 ;;
+  yes) ;;
+  *) echo "FAIL: couldn't check for /proc/sys/crypto/fips_enabled in a container (got '$proc_crypto'; see above)"; exit 1 ;;
+esac
 fips_enabled=$(mktemp)
 echo 1 > "$fips_enabled"
 chmod 644 "$fips_enabled" # the image's user must read it, or Java sees no FIPS mode
