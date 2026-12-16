@@ -1,4 +1,7 @@
 # Used by the Helm Chart workflow: the branches test-values.yaml doesn't reach.
+# a tag pinned to a digest: the image line keeps it, the version label drops the digest
+image:
+  tag: "1.9.13@sha256:0000000000000000000000000000000000000000000000000000000000000000"
 caBundle:
   secretName: ""
 probes:

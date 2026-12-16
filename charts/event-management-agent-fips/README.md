@@ -131,7 +131,7 @@ The values you're most likely to set. `values.yaml` lists them all, with comment
 | Value | Default | What it is |
 | --- | --- | --- |
 | `image.repository` | `registry.solace.com/solace/home-cloud-control-plane-fips/event-management-agent-fips` | Change it if you mirror the image |
-| `image.tag` | the chart's `appVersion` | The FIPS EMA version |
+| `image.tag` | the chart's `appVersion` | The FIPS EMA version. To pin the image, add its digest: `1.9.13@sha256:<digest>` |
 | `imagePullSecrets` | `[{name: solace-registry}]` | Secret with the registry credentials |
 | `connectionFile.secretName`, `.key` | `ema-config`, `ema.yml` | Secret with the connection file |
 | `caBundle.secretName`, `.key` | `ema-ca`, `ca-bundle.pem` | Secret with the CA bundle; the chart sets `EMA_CA_BUNDLE`. `""` for no bundle (step 2) |
