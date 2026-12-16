@@ -55,4 +55,7 @@ jobs:
           for p in EMA_CA_BUNDLE startupProbe fips-check runAsUser runAsGroup; do
             if grep -q "$p" /tmp/variants.yaml; then echo "FAIL: variants: $p is still rendered" >&2; exit 1; fi
           done
+          # variants: a tag pinned to a digest stays on the image, but not in the version label
+          grep -q 'image: ".*:1\.9\.13@sha256:0\{64\}"$' /tmp/variants.yaml || { echo "FAIL: variants: image is not pinned to the digest" >&2; exit 1; }
+          if grep 'app.kubernetes.io/version:' /tmp/variants.yaml | grep -qv 'app.kubernetes.io/version: "1\.9\.13"$'; then echo "FAIL: variants: version label is not 1.9.13" >&2; exit 1; fi
           cat /tmp/test-values.yaml /tmp/variants.yaml
