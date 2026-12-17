@@ -49,6 +49,10 @@
              jackson 2.21.8 / 3.1.8 (4.1.4: 2.21.9 / 3.1.9). Drop once Boot manages >= 2.21.10 / 3.1.10. -->
         <jackson-2-bom.version>2.21.10</jackson-2-bom.version>
         <jackson-bom.version>3.1.10</jackson-bom.version>
+        <!-- CVE-2026-136989/136767/135329/136450/132614/137918: Spring Boot 4.1.3 manages tomcat 11.0.27;
+             fixed in 11.0.30 (Boot 4.1.4). Keep in step with the tomcat-embed pins in the parent-less plugin
+             poms; drop all of them on the next Boot bump. -->
+        <tomcat.version>11.0.30</tomcat.version>
     </properties>
 
     <dependencyManagement>
