@@ -45,6 +45,10 @@
         <camel.version>4.22.3</camel.version>
         <mockito-inline.version>5.2.0</mockito-inline.version>
         <netty.version>4.2.22.Final</netty.version>
+        <!-- CVE-2026-142546/142547/150521 (DATAGO-167168/167170/167172/167173): Spring Boot 4.1.3 manages
+             jackson 2.21.8 / 3.1.8 (4.1.4: 2.21.9 / 3.1.9). Drop once Boot manages >= 2.21.10 / 3.1.10. -->
+        <jackson-2-bom.version>2.21.10</jackson-2-bom.version>
+        <jackson-bom.version>3.1.10</jackson-bom.version>
     </properties>
 
     <dependencyManagement>
