@@ -54,17 +54,17 @@
             <dependency>
                 <groupId>org.apache.tomcat.embed</groupId>
                 <artifactId>tomcat-embed-core</artifactId>
-                <version>11.0.27</version>
+                <version>11.0.30</version>
             </dependency>
             <dependency>
                 <groupId>org.apache.tomcat.embed</groupId>
                 <artifactId>tomcat-embed-el</artifactId>
-                <version>11.0.27</version>
+                <version>11.0.30</version>
             </dependency>
             <dependency>
                 <groupId>org.apache.tomcat.embed</groupId>
                 <artifactId>tomcat-embed-websocket</artifactId>
-                <version>11.0.27</version>
+                <version>11.0.30</version>
             </dependency>
             <!-- No SB parent, so netty isn't managed here; awssdk:netty-nio-client would otherwise pull
                  its own older netty. Pin to 4.2.22 to match the app (clears CVE-2026-75595/-75596 and DATAGO-166462..166468)
