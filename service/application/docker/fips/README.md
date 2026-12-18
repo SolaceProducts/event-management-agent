@@ -18,7 +18,7 @@ The image keeps a copy of the record at `/opt/ema/fips/fips-modules.toml`.
 
 ## What the build checks
 
-Each check fails the build. All run in `Dockerfile.fips` unless the table says otherwise; the scripts in `..` run after the build, on every PR that changes the image and on every release.
+Each check fails the build. All run in `Dockerfile.fips` unless the table says otherwise; the scripts in `..` run after the build, on every PR that changes the image, on every build of `main` and daily. A release promotes an image a build of `main` checked and doesn't run them again. On GitHub's hosted runners, `check-fips-image.sh` skips its Java in FIPS mode check with a NOTE.
 
 | Check | Fails when | File |
 | --- | --- | --- |
@@ -31,7 +31,7 @@ Each check fails the build. All run in `Dockerfile.fips` unless the table says o
 | OS release, OpenSSL use and Go builds | Red Hat's `check-payload` finds a problem in the built image | `check-payload.sh` |
 | Go binaries start in FIPS-only mode | `tofu` or the provider fails to start with `GODEBUG=fips140=only` | `check-fips-image.sh` |
 | Java settings | Java, started through the image's start command, doesn't get the TLS group limit or the heap setting, or offers ChaCha20 (the FIPS crypto policy isn't in effect) | `check-fips-image.sh` |
-| Java in FIPS mode | With `fips_enabled` simulated, Java has no `SunPKCS11-FIPS` provider (a bad strict-mode block drops it), offers MD5, DES or RC4 (strict mode isn't in effect), or the permissive switch doesn't bring MD5 back | `check-fips-image.sh` |
+| Java in FIPS mode | With `fips_enabled` simulated, Java has no `SunPKCS11-FIPS` provider (a bad strict-mode block drops it), offers MD5, DES or RC4 (strict mode isn't in effect), or the permissive switch doesn't bring MD5 back. Skipped with a NOTE on a machine whose kernel has no `/proc/sys/crypto`, such as GitHub's hosted runners | `check-fips-image.sh` |
 
 `check-allowlist.py` runs the list and record checks; its tests (`test_check_allowlist.py`) run first in every build.
 
