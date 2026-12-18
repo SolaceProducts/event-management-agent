@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Scans a built FIPS image with Red Hat's check-payload: every binary must use FIPS crypto; warnings fail too.
-# Used by build-fips-image.yaml (PRs that change the image, every main build, daily). A release promotes the image a main build checked; it doesn't run this again.
+# Used by build-fips-image.yaml (PRs that change the image, every main build, daily). A release promotes the image a
+# main build checked; it doesn't run this again.
 # Builds check-payload with the Go image from Dockerfile.fips and runs the scan in its base image.
 # Usage: ./check-payload.sh <image> <output dir>; the report is <output dir>/report.txt
 set -euo pipefail

@@ -624,6 +624,10 @@ export AWS_SECRET_ACCESS_KEY=<aws_secret_key>
 
 See [motivations](./docs/motivations.md)
 
+## Decisions
+
+See the [decision log](./docs/decisions/README.md).
+
 ## Testing
 
 There are several interesting scenarios to test the Event Management Agent. These scenarios can be divided into two main

@@ -2,7 +2,8 @@
 # Checks that a built FIPS image starts: Java, the bundled OpenTofu and the Solace provider. Also checks that its
 # packages are the base image's and its FIPS module packages unchanged, which the build's FIPS module check relies on,
 # and that Java gets the image's FIPS settings.
-# Used by build-fips-image.yaml (PRs that change the image, every main build, daily). A release promotes the image a main build checked; it doesn't run this again.
+# Used by build-fips-image.yaml (PRs that change the image, every main build, daily). A release promotes the image a
+# main build checked; it doesn't run this again.
 # Usage: ./check-fips-image.sh <image>
 set -euo pipefail
 
