@@ -27,7 +27,7 @@ How should EMA build its Go binaries, and how does it keep the FIPS image compli
 
 Chosen option: "Build OpenTofu from its release tag with the Go FIPS module and upstream Go; take the provider's FIPS release; pin and check every version in the image build". It needs no CGO and no dependency on the image's OpenSSL. It is also how the provider builds its FIPS release, so both binaries carry the same module, built and checked the same way.
 
-`service/application/docker/Dockerfile.fips` has the current pins. `service/application/docker/fips/README.md` lists every check, what it catches and what to do when one fails.
+`service/application/docker/Dockerfile.fips` has the current pins. `service/application/docker/fips/README.md` lists every check and what it catches, and what to do when the most common ones fail.
 
 ### The binaries
 
@@ -46,7 +46,7 @@ Chosen option: "Build OpenTofu from its release tag with the Go FIPS module and 
 ### Guards on the image
 
 * **[check-payload](https://github.com/openshift/check-payload).** Red Hat's tool checks that every binary in the image uses FIPS crypto. It runs on every FIPS image build with warnings treated as failures, and with its built-in configuration, no exceptions file. Its Java check needs a FIPS host, so it doesn't run in CI ([0001](0001-fips-image-on-red-hat-openjdk-25-runtime-with-strict-mode.md) has the substitute and its limits).
-* **FIPS modules.** `fips/fips-modules.toml` records every FIPS module in the image, the four Red Hat modules and the Go module, each with its CMVP certificate, the certified version and the version in the image. The build fails on any difference, and on a package from a known set of Red Hat FIPS module packages that isn't recorded.
+* **FIPS modules.** `fips/fips-modules.toml` records every FIPS module in the image, the four Red Hat modules and the Go module, each with its CMVP certificate, the certified version and the version in the image. The build fails when the image doesn't match the record, and on a package from a known set of Red Hat FIPS module packages that isn't recorded. When a module's version differs from its certified version, it prints a NOTE instead ([0001](0001-fips-image-on-red-hat-openjdk-25-runtime-with-strict-mode.md)).
 * **Content.** The image's packages must be the base image's, and every native library in the app jar and the archives nested in it must be on `fips/jar-native-allowlist.txt`.
 * **Enforcement.** Both Go binaries must start under `GODEBUG=fips140=only`.
 
