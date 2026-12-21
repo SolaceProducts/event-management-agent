@@ -32,9 +32,13 @@ jobs:
       # image index: every platform it was built for. A docker pull, tag and push copies only the runner's platform.
       - name: ECR - Check Prod Ready Image Tag in ECR Dev
         run: |
-          ECR_DEV_IMAGE="${{ steps.login-ecr.outputs.registry }}/${{ github.event.repository.name }}:${{ github.event.inputs.releaseVersion }}"
-          docker buildx imagetools inspect "$ECR_DEV_IMAGE"
-          echo "ECR_DEV_IMAGE=$ECR_DEV_IMAGE" >> $GITHUB_ENV
+          ECR_DEV_REPO="${{ steps.login-ecr.outputs.registry }}/${{ github.event.repository.name }}"
+          SOURCE_TAG="$ECR_DEV_REPO:${{ github.event.inputs.releaseVersion }}"
+          # Copy by digest, so every destination gets the same index even if the tag moves during the run.
+          DIGEST=$(docker buildx imagetools inspect "$SOURCE_TAG" --format '{{json .Manifest}}' | jq -r .digest)
+          [[ "$DIGEST" == sha256:* ]] || { echo "::error::Could not resolve $SOURCE_TAG to a digest ('$DIGEST')"; exit 1; }
+          echo "::notice::Promoting $SOURCE_TAG as $ECR_DEV_REPO@$DIGEST"
+          echo "ECR_DEV_IMAGE=$ECR_DEV_REPO@$DIGEST" >> $GITHUB_ENV
       - name: GCR (Staging) - Login
         if: ${{ github.event.inputs.deployEnvironment == 'staging' }}
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0

@@ -37,9 +37,13 @@ jobs:
       - name: ECR (Dev) - Check Main Image
         if: ${{ github.event.inputs.buildNewDevImage == 'false' }}
         run: |
-          ECR_DEV_IMAGE="${{ steps.login-ecr.outputs.registry }}/${{ github.event.repository.name }}:main"
-          docker buildx imagetools inspect "$ECR_DEV_IMAGE"
-          echo "ECR_DEV_IMAGE=$ECR_DEV_IMAGE" >> $GITHUB_ENV
+          ECR_DEV_REPO="${{ steps.login-ecr.outputs.registry }}/${{ github.event.repository.name }}"
+          SOURCE_TAG="$ECR_DEV_REPO:main"
+          # Copy by digest, so every destination gets the same index even if the tag moves during the run.
+          DIGEST=$(docker buildx imagetools inspect "$SOURCE_TAG" --format '{{json .Manifest}}' | jq -r .digest)
+          [[ "$DIGEST" == sha256:* ]] || { echo "::error::Could not resolve $SOURCE_TAG to a digest ('$DIGEST')"; exit 1; }
+          echo "::notice::Promoting $SOURCE_TAG as $ECR_DEV_REPO@$DIGEST"
+          echo "ECR_DEV_IMAGE=$ECR_DEV_REPO@$DIGEST" >> $GITHUB_ENV
           echo "COPY_FROM_REGISTRY=true" >> $GITHUB_ENV
       - name: "Checkout branch"
         uses: actions/checkout@f43a0e5ff2bd294095638e18286ca9a3d1956744 # v3.6.0
@@ -55,11 +59,13 @@ jobs:
           distribution: 'temurin'
           cache: 'maven'
       - name: Set Build Params
+        if: ${{ github.event.inputs.buildNewDevImage == 'true' }}
         run: |
           export SKIP_FLAGS_NON_UNIT_TESTS="-Dcheckstyle.skip -Dpmd.skip -Dcpd.skip -Dfindbugs.skip -Dspotbugs.skip"
           echo "SKIP_FLAGS_NON_UNIT_TESTS=$SKIP_FLAGS_NON_UNIT_TESTS" >> $GITHUB_ENV
           echo "SKIP_FLAGS_ALL_TESTS=$SKIP_FLAGS_NON_UNIT_TESTS -Dmaven.test.skip=true" >> $GITHUB_ENV
       - name: Generate Artifacts
+        if: ${{ github.event.inputs.buildNewDevImage == 'true' }}
         run: |
           mvn install $SKIP_FLAGS_ALL_TESTS --file service/pom.xml
       - name: ECR (Dev) - Build Image
