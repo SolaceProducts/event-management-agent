@@ -94,14 +94,16 @@ jobs:
           fi
           echo "::notice::Confirmed ECR tag '$REPO:$VERSION' exists."
 
-      - name: Pull image from ECR
+      # The image is copied registry to registry with `docker buildx imagetools create`, which copies the whole
+      # image index: every platform it was built for. A docker pull, tag and push copies only the runner's platform.
+      - name: Check image in ECR
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
           REPO: ${{ inputs.image }}
           VERSION: ${{ inputs.releaseVersion }}
         run: |
           ECR_IMAGE="$ECR_REGISTRY/$REPO:$VERSION"
-          docker pull "$ECR_IMAGE"
+          docker buildx imagetools inspect "$ECR_IMAGE"
           echo "ECR_IMAGE=$ECR_IMAGE" >> "$GITHUB_ENV"
 
       # DockerHub credentials are fetched from Vault at run time instead of being
@@ -144,25 +146,23 @@ jobs:
             echo "already_existed=false" >> $GITHUB_OUTPUT
           fi
 
-      - name: Tag and push versioned tag
+      - name: Copy versioned tag
         id: push-version
         env:
           REPO: ${{ inputs.image }}
           VERSION: ${{ inputs.releaseVersion }}
         run: |
           DEST="solace/$REPO:$VERSION"
-          docker tag  "$ECR_IMAGE" "$DEST"
-          docker push "$DEST"
+          docker buildx imagetools create -t "$DEST" "$ECR_IMAGE"
 
-      - name: Tag and push :latest
+      - name: Copy :latest
         id: push-latest
         if: ${{ inputs.pushLatest }}
         env:
           REPO: ${{ inputs.image }}
         run: |
           DEST="solace/$REPO:latest"
-          docker tag  "$ECR_IMAGE" "$DEST"
-          docker push "$DEST"
+          docker buildx imagetools create -t "$DEST" "$ECR_IMAGE"
 
       # Always write a summary of what actually happened, even if a step failed.
       - name: Summary
@@ -182,7 +182,7 @@ jobs:
             if [[ -n "$ECR_IMAGE" ]]; then
               echo "- ECR source: \`$ECR_IMAGE\`"
             else
-              echo "- ECR source: (ECR pull did not complete — see step logs)"
+              echo "- ECR source: (ECR image check did not complete — see step logs)"
             fi
             echo "- Versioned tag push: \`$PUSH_VERSION_OUTCOME\`"
             if [[ "$ALREADY_EXISTED" == "true" ]]; then
