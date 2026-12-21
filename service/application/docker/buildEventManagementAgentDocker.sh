@@ -7,7 +7,7 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" &>/dev/null && pwd -P)
 
 usage() {
   cat <<EOF
-Usage: $(basename "${BASH_SOURCE[0]}") [-h] [-v] -t IMAGE_TAG [-bt docker_base_image_tag]
+Usage: $(basename "${BASH_SOURCE[0]}") [-h] [-v] -t IMAGE_TAG [-p PLATFORMS] [--push IMAGE_REF]...
 
 Creates a docker image of the event management agent. The event management agent docker image is made up
 of a base image and the event-management-agent application layer. The base image tag can be specified
@@ -19,6 +19,9 @@ Available options:
 -h, --help      Print this help and exit
 -v, --verbose   Print script debug info
 -t, --tag      The docker container tag
+-p, --platform Comma-separated platforms to build, e.g. linux/amd64,linux/arm64. Default: linux/amd64
+--push         Push the image as IMAGE_REF instead of loading it into the local docker; repeat for more refs.
+               Required for more than one platform, because docker cannot load a multi-platform image.
 EOF
   exit
 }
@@ -51,6 +54,8 @@ parse_params() {
   # default values of variables set from params
   flag=0
   param=''
+  PLATFORMS=linux/amd64
+  PUSH_REFS=()
 
   while :; do
     case "${1-}" in
@@ -59,6 +64,14 @@ parse_params() {
     --no-color) NO_COLOR=1 ;;
     -t | --tag)  # the docker tag
       IMAGE_TAG="${2-}"
+      shift
+      ;;
+    -p | --platform)
+      PLATFORMS="${2-}"
+      shift
+      ;;
+    --push)
+      PUSH_REFS+=("${2-}")
       shift
       ;;
     -?*) die "Unknown option: $1" ;;
@@ -71,6 +84,7 @@ parse_params() {
 
   # check required params and arguments
   [[ -z "${IMAGE_TAG-}" ]] && die "Missing required parameter: tag"
+  [[ "$PLATFORMS" == *,* && ${#PUSH_REFS[@]} -eq 0 ]] && die "More than one platform needs --push: docker cannot load a multi-platform image"
 
   return 0
 }
@@ -88,9 +102,15 @@ export JAR_VERSION=$(mvn help:evaluate -Dexpression=project.version -q -DforceSt
 cp ../target/event-management-agent-${JAR_VERSION}.jar .
 
 cd ..
-docker build docker -t event-management-agent:${IMAGE_TAG} --platform linux/amd64 --build-arg BASE_IMAGE=${BASE_IMAGE}\
-       --build-arg JAR_FILE=event-management-agent-${JAR_VERSION}.jar --build-arg GITHASH=${GITHASH}\
-       --build-arg BUILD_TIMESTAMP="${BUILD_TIMESTAMP}" --build-arg GITBRANCH=${GITBRANCH}
+build_args=(--platform "${PLATFORMS}" --build-arg "BASE_IMAGE=${BASE_IMAGE}"
+       --build-arg "JAR_FILE=event-management-agent-${JAR_VERSION}.jar" --build-arg "GITHASH=${GITHASH}"
+       --build-arg "BUILD_TIMESTAMP=${BUILD_TIMESTAMP}" --build-arg "GITBRANCH=${GITBRANCH}")
+if [[ ${#PUSH_REFS[@]} -gt 0 ]]; then
+  for ref in "${PUSH_REFS[@]}"; do build_args+=(-t "$ref"); done
+  docker buildx build docker "${build_args[@]}" --push
+else
+  docker buildx build docker -t "event-management-agent:${IMAGE_TAG}" "${build_args[@]}" --load
+fi
 cd ${script_dir}
 
 # cleanup

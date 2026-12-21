@@ -97,33 +97,39 @@ jobs:
         if: env.DOCKER_PUSH=='true'
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@2f9f10ea3fa2eed41ac443fee8bfbd059af2d0a4 # v1.6.0
+      # The image is built for linux/amd64 and linux/arm64. Only the image's apk and unzip steps run under
+      # QEMU: Maven builds the jar before this, outside the image.
+      - name: Set up QEMU
+        if: env.DOCKER_PUSH=='true'
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+      - name: Set up Docker Buildx
+        if: env.DOCKER_PUSH=='true'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Docker Build/Push
         if: env.DOCKER_PUSH=='true'
         id: docker_build_push
         working-directory: service/application/docker
         run: |
-          ./buildEventManagementAgentDocker.sh -t main
           SHORT_GIT_SHA=${GITHUB_SHA:0:10}
           JAR_VERSION=$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout --file ../pom.xml)
           ECR_REPO="${{ steps.login-ecr.outputs.registry }}/${{ github.event.repository.name }}"
-          LOCAL_IMAGE="${{ github.event.repository.name }}:main"
 
-          # Apply all ECR tags to the freshly built local image:
-          #   main                                — floating latest-on-main
-          #   main-<jarVersion>-<shortSha>        — per-commit, used by release-readiness-check
-          docker tag "$LOCAL_IMAGE" "$ECR_REPO:main"
-          docker tag "$LOCAL_IMAGE" "$ECR_REPO:main-$JAR_VERSION-$SHORT_GIT_SHA"
-
-          # Single push for all tags applied above
-          docker push --all-tags "$ECR_REPO"
-
-          # Only publish a tag we know was pushed. mvn -q -DforceStdout prints
-          # "null object or invalid expression" rather than an empty string.
+          # mvn -q -DforceStdout prints "null object or invalid expression" rather than an empty string;
+          # stop before pushing a tag built from it.
           case "$JAR_VERSION" in
             ""|*null*|*invalid*)
-              echo "::error::JAR_VERSION unresolved ('$JAR_VERSION'); refusing to emit image_tag"
+              echo "::error::JAR_VERSION unresolved ('$JAR_VERSION'); refusing to push or emit image_tag"
               exit 1 ;;
           esac
+
+          # A multi-platform image cannot be loaded into the local docker, so buildx pushes every tag itself:
+          #   main                                — floating latest-on-main
+          #   main-<jarVersion>-<shortSha>        — per-commit, used by release-readiness-check
+          ./buildEventManagementAgentDocker.sh -t main -p linux/amd64,linux/arm64 \
+            --push "$ECR_REPO:main" --push "$ECR_REPO:main-$JAR_VERSION-$SHORT_GIT_SHA"
+
           echo "image_tag=main-$JAR_VERSION-$SHORT_GIT_SHA" >> "$GITHUB_OUTPUT"
       # Sends the build's findings to Guardian with the build, as build-fips-image.yaml does for the FIPS image.
       # Informational here: the release is what Guardian gates, so a scan that fails never fails the build.
@@ -135,7 +141,8 @@ jobs:
           image_registry: ${{ steps.login-ecr.outputs.registry }}
           image_repo: ${{ github.event.repository.name }}
           image_tag: ${{ steps.docker_build_push.outputs.image_tag }}
-          skip_image_pull: "true"
+          # buildx pushed the image and left no local copy, so the scan pulls it: the runner's own platform, amd64.
+          skip_image_pull: "false"
           create_status_check: "false"
           write_step_summary: "false"
           pcc_console_url: ${{ secrets.PRISMACLOUD_CONSOLE_URL }}

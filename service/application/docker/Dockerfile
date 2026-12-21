@@ -1,5 +1,8 @@
 ARG BASE_IMAGE
-FROM ${BASE_IMAGE}
+# TARGETARCH (amd64 or arm64) comes from BuildKit and picks the OpenTofu and provider builds below and
+# the final stage, so one Dockerfile builds every platform in --platform.
+FROM ${BASE_IMAGE} AS common
+ARG TARGETARCH
 
 # default user name is "emauser"
 ARG USER=emauser
@@ -25,10 +28,8 @@ RUN adduser -D $USER && \
 
 WORKDIR /opt/ema
 
-ARG PLATFORM=linux_amd64
-
-COPY tofu_1.13.10_amd64.apk /opt/ema/terraform
-RUN apk --update add --allow-untrusted /opt/ema/terraform/tofu_1.13.10_amd64.apk
+COPY tofu_1.13.10_${TARGETARCH}.apk /opt/ema/terraform
+RUN apk --update add --allow-untrusted /opt/ema/terraform/tofu_1.13.10_${TARGETARCH}.apk
 
 COPY .terraformrc $HOME/.terraformrc
 RUN printf '#!/bin/ash\ntofu $*' > /opt/ema/terraform/terraform
@@ -36,10 +37,10 @@ RUN chmod +x /opt/ema/terraform/terraform
 ENV PATH $PATH:/opt/ema/terraform
 
 ARG SOLACE_PROVIDER_VERSION=1.4.3
-ADD terraform-provider-solacebroker_${SOLACE_PROVIDER_VERSION}_${PLATFORM}.zip /opt/ema/terraform
+ADD terraform-provider-solacebroker_${SOLACE_PROVIDER_VERSION}_linux_${TARGETARCH}.zip /opt/ema/terraform
 
-RUN unzip /opt/ema/terraform/terraform-provider-solacebroker_${SOLACE_PROVIDER_VERSION}_${PLATFORM}.zip -d /opt/ema/terraform && \
-    rm /opt/ema/terraform/terraform-provider-solacebroker_${SOLACE_PROVIDER_VERSION}_${PLATFORM}.zip
+RUN unzip /opt/ema/terraform/terraform-provider-solacebroker_${SOLACE_PROVIDER_VERSION}_linux_${TARGETARCH}.zip -d /opt/ema/terraform && \
+    rm /opt/ema/terraform/terraform-provider-solacebroker_${SOLACE_PROVIDER_VERSION}_linux_${TARGETARCH}.zip
 
 ARG GITHASH
 ARG GITBRANCH
@@ -52,7 +53,15 @@ ENV GITHASH="${GITHASH}" \
 # DATAGO-162526: interim mitigation for CVE-2026-114938 (Java4Shell). Turns off AVX-512 so the JVM can't use the
 # vulnerable Base64 decoder. Set in JDK_JAVA_OPTIONS, not JAVA_OPTS, because users and Helm charts set their own
 # JAVA_OPTS, which would replace it. Remove once the base image ships Java 25.0.5.1+4 or later.
+# amd64 only: UseAVX is an x86 flag, and an arm64 JVM refuses to start on an option it does not recognise.
+# arm64 has no AVX-512 decoder to turn off.
+FROM common AS arch-amd64
 ENV JDK_JAVA_OPTIONS="-XX:UseAVX=2"
+
+FROM common AS arch-arm64
+
+FROM arch-${TARGETARCH}
+ARG USER=emauser
 
 # switch to the created user from root
 USER $USER
