@@ -28,11 +28,17 @@ jobs:
       - name: Login to Amazon ECR
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@2f9f10ea3fa2eed41ac443fee8bfbd059af2d0a4 # v1.6.0
-      - name: ECR - Pull Prod Ready Image Tag from ECR Dev
+      # The image is copied registry to registry with `docker buildx imagetools create`, which copies the whole
+      # image index: every platform it was built for. A docker pull, tag and push copies only the runner's platform.
+      - name: ECR - Check Prod Ready Image Tag in ECR Dev
         run: |
-          ECR_DEV_IMAGE="${{ steps.login-ecr.outputs.registry }}/${{ github.event.repository.name }}:${{ github.event.inputs.releaseVersion }}"
-          docker pull $ECR_DEV_IMAGE
-          echo "ECR_DEV_IMAGE=$ECR_DEV_IMAGE" >> $GITHUB_ENV
+          ECR_DEV_REPO="${{ steps.login-ecr.outputs.registry }}/${{ github.event.repository.name }}"
+          SOURCE_TAG="$ECR_DEV_REPO:${{ github.event.inputs.releaseVersion }}"
+          # Copy by digest, so every destination gets the same index even if the tag moves during the run.
+          DIGEST=$(docker buildx imagetools inspect "$SOURCE_TAG" --format '{{json .Manifest}}' | jq -r .digest)
+          [[ "$DIGEST" == sha256:* ]] || { echo "::error::Could not resolve $SOURCE_TAG to a digest ('$DIGEST')"; exit 1; }
+          echo "::notice::Promoting $SOURCE_TAG as $ECR_DEV_REPO@$DIGEST"
+          echo "ECR_DEV_IMAGE=$ECR_DEV_REPO@$DIGEST" >> $GITHUB_ENV
       - name: GCR (Staging) - Login
         if: ${{ github.event.inputs.deployEnvironment == 'staging' }}
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
@@ -40,17 +46,16 @@ jobs:
           registry: gcr.io
           username: _json_key
           password: ${{ secrets.STAGING_GCP_SERVICE_ACCOUNT }}
-      - name: GCR (Staging) - Tag and Push
+      - name: GCR (Staging) - Copy
         if: ${{ github.event.inputs.deployEnvironment == 'staging' }}
         run: |
           GCR_IMAGE_TAGS_TO_PUSH=(
           "${{ github.event.inputs.releaseVersion }}"
           )
           GCR_STAGING_IMAGE_REPO="gcr.io/${{ secrets.STAGING_GCP_PROJECT_ID }}/${{ github.event.repository.name }}"
-          for current_tag in ${GCR_IMAGE_TAGS_TO_PUSH[@]}
+          for current_tag in "${GCR_IMAGE_TAGS_TO_PUSH[@]}"
           do
-            docker tag $ECR_DEV_IMAGE $GCR_STAGING_IMAGE_REPO:$current_tag
-            docker push $GCR_STAGING_IMAGE_REPO:$current_tag
+            docker buildx imagetools create -t "$GCR_STAGING_IMAGE_REPO:$current_tag" "$ECR_DEV_IMAGE"
           done
       - name: GCR (Production) - Login
         if: ${{ github.event.inputs.deployEnvironment == 'production' }}
@@ -59,17 +64,16 @@ jobs:
           registry: gcr.io
           username: _json_key
           password: ${{ secrets.PROD_GCP_SERVICE_ACCOUNT }}
-      - name: GCR (Prod) - Tag and Push
+      - name: GCR (Prod) - Copy
         if: ${{ github.event.inputs.deployEnvironment == 'production' }}
         run: |
           GCR_IMAGE_TAGS_TO_PUSH=(
           "${{ github.event.inputs.releaseVersion }}"
           )
           GCR_PROD_IMAGE_REPO="gcr.io/${{ secrets.PROD_GCP_PROJECT_ID }}/${{ github.event.repository.name }}"
-          for current_tag in ${GCR_IMAGE_TAGS_TO_PUSH[@]}
+          for current_tag in "${GCR_IMAGE_TAGS_TO_PUSH[@]}"
           do
-            docker tag $ECR_DEV_IMAGE $GCR_PROD_IMAGE_REPO:$current_tag
-            docker push $GCR_PROD_IMAGE_REPO:$current_tag
+            docker buildx imagetools create -t "$GCR_PROD_IMAGE_REPO:$current_tag" "$ECR_DEV_IMAGE"
           done
       - name: Log in to Azure China prod docker registry
         if: ${{ github.event.inputs.deployEnvironment == 'production' }}
@@ -78,15 +82,14 @@ jobs:
           registry: ${{ secrets.AZURE_CHINA_PROD_HOSTNAME }}
           username: ${{ secrets.AZURE_CHINA_PROD_USERNAME }}
           password: ${{ secrets.AZURE_CHINA_PROD_PASSWORD }}
-      - name: Azure China (Prod) - Tag and Push
+      - name: Azure China (Prod) - Copy
         if: ${{ github.event.inputs.deployEnvironment == 'production' }}
         run: |
           IMAGE_TAGS_TO_PUSH=(
           "${{ github.event.inputs.releaseVersion }}"
           )
           PROD_IMAGE_REPO="${{ secrets.AZURE_CHINA_PROD_HOSTNAME }}/${{ github.event.repository.name }}"
-          for current_tag in ${IMAGE_TAGS_TO_PUSH[@]}
+          for current_tag in "${IMAGE_TAGS_TO_PUSH[@]}"
           do
-            docker tag $ECR_DEV_IMAGE $PROD_IMAGE_REPO:$current_tag
-            docker push $PROD_IMAGE_REPO:$current_tag
+            docker buildx imagetools create -t "$PROD_IMAGE_REPO:$current_tag" "$ECR_DEV_IMAGE"
           done

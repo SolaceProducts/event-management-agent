@@ -30,12 +30,21 @@ jobs:
         if: ${{ github.event.inputs.buildNewDevImage == 'false' }}
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@2f9f10ea3fa2eed41ac443fee8bfbd059af2d0a4 # v1.6.0
-      - name: ECR (Dev) - Pull Main Image
+      # ECR's main image is copied registry to registry with `docker buildx imagetools create`, which copies the
+      # whole image index: every platform it was built for. A docker pull, tag and push copies only the runner's
+      # platform. An image built here (buildNewDevImage) is a local, single-platform image, so it is tagged and
+      # pushed as before; COPY_FROM_REGISTRY tells the push steps which one they have.
+      - name: ECR (Dev) - Check Main Image
         if: ${{ github.event.inputs.buildNewDevImage == 'false' }}
         run: |
-          ECR_DEV_IMAGE="${{ steps.login-ecr.outputs.registry }}/${{ github.event.repository.name }}:main"
-          docker pull $ECR_DEV_IMAGE
-          echo "ECR_DEV_IMAGE=$ECR_DEV_IMAGE" >> $GITHUB_ENV
+          ECR_DEV_REPO="${{ steps.login-ecr.outputs.registry }}/${{ github.event.repository.name }}"
+          SOURCE_TAG="$ECR_DEV_REPO:main"
+          # Copy by digest, so every destination gets the same index even if the tag moves during the run.
+          DIGEST=$(docker buildx imagetools inspect "$SOURCE_TAG" --format '{{json .Manifest}}' | jq -r .digest)
+          [[ "$DIGEST" == sha256:* ]] || { echo "::error::Could not resolve $SOURCE_TAG to a digest ('$DIGEST')"; exit 1; }
+          echo "::notice::Promoting $SOURCE_TAG as $ECR_DEV_REPO@$DIGEST"
+          echo "ECR_DEV_IMAGE=$ECR_DEV_REPO@$DIGEST" >> $GITHUB_ENV
+          echo "COPY_FROM_REGISTRY=true" >> $GITHUB_ENV
       - name: "Checkout branch"
         uses: actions/checkout@f43a0e5ff2bd294095638e18286ca9a3d1956744 # v3.6.0
         if: ${{ github.event.inputs.buildNewDevImage == 'true' }}
@@ -50,11 +59,13 @@ jobs:
           distribution: 'temurin'
           cache: 'maven'
       - name: Set Build Params
+        if: ${{ github.event.inputs.buildNewDevImage == 'true' }}
         run: |
           export SKIP_FLAGS_NON_UNIT_TESTS="-Dcheckstyle.skip -Dpmd.skip -Dcpd.skip -Dfindbugs.skip -Dspotbugs.skip"
           echo "SKIP_FLAGS_NON_UNIT_TESTS=$SKIP_FLAGS_NON_UNIT_TESTS" >> $GITHUB_ENV
           echo "SKIP_FLAGS_ALL_TESTS=$SKIP_FLAGS_NON_UNIT_TESTS -Dmaven.test.skip=true" >> $GITHUB_ENV
       - name: Generate Artifacts
+        if: ${{ github.event.inputs.buildNewDevImage == 'true' }}
         run: |
           mvn install $SKIP_FLAGS_ALL_TESTS --file service/pom.xml
       - name: ECR (Dev) - Build Image
@@ -70,16 +81,20 @@ jobs:
           registry: gcr.io
           username: _json_key
           password: ${{ secrets.DEV_GCP_SERVICE_ACCOUNT }}
-      - name: GCR (Dev) - Tag and Push
+      - name: GCR (Dev) - Copy or Push
         run: |
           GCR_IMAGE_TAGS_TO_PUSH=(
           "${{ github.event.inputs.releaseVersion }}"
           )
           GCR_DEV_IMAGE_REPO="gcr.io/${{ secrets.DEV_GCP_PROJECT_ID }}/${{ github.event.repository.name }}"
-          for current_tag in ${GCR_IMAGE_TAGS_TO_PUSH[@]}
+          for current_tag in "${GCR_IMAGE_TAGS_TO_PUSH[@]}"
           do
-            docker tag $ECR_DEV_IMAGE $GCR_DEV_IMAGE_REPO:$current_tag
-            docker push $GCR_DEV_IMAGE_REPO:$current_tag
+            if [[ "${COPY_FROM_REGISTRY:-false}" == "true" ]]; then
+              docker buildx imagetools create -t "$GCR_DEV_IMAGE_REPO:$current_tag" "$ECR_DEV_IMAGE"
+            else
+              docker tag "$ECR_DEV_IMAGE" "$GCR_DEV_IMAGE_REPO:$current_tag"
+              docker push "$GCR_DEV_IMAGE_REPO:$current_tag"
+            fi
           done
       - name: Azure China (Dev) Log in to the docker registry
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
@@ -87,14 +102,18 @@ jobs:
           registry: ${{ secrets.AZURE_CHINA_DEV_REGISTRY_HOSTNAME }}
           username: ${{ secrets.AZURE_CHINA_DEV_REGISTRY_USERNAME }}
           password: ${{ secrets.AZURE_CHINA_DEV_REGISTRY_PASSWORD }}
-      - name: Azure China (Dev) - Tag and Push
+      - name: Azure China (Dev) - Copy or Push
         run: |
           IMAGE_TAGS_TO_PUSH=(
           "${{ github.event.inputs.releaseVersion }}"
           )
           AZURE_CHINA_DEV_IMAGE_REPO="${{ secrets.AZURE_CHINA_DEV_REGISTRY_HOSTNAME }}/${{ github.event.repository.name }}"
-          for current_tag in ${IMAGE_TAGS_TO_PUSH[@]}
+          for current_tag in "${IMAGE_TAGS_TO_PUSH[@]}"
           do
-            docker tag $ECR_DEV_IMAGE $AZURE_CHINA_DEV_IMAGE_REPO:$current_tag
-            docker push $AZURE_CHINA_DEV_IMAGE_REPO:$current_tag
+            if [[ "${COPY_FROM_REGISTRY:-false}" == "true" ]]; then
+              docker buildx imagetools create -t "$AZURE_CHINA_DEV_IMAGE_REPO:$current_tag" "$ECR_DEV_IMAGE"
+            else
+              docker tag "$ECR_DEV_IMAGE" "$AZURE_CHINA_DEV_IMAGE_REPO:$current_tag"
+              docker push "$AZURE_CHINA_DEV_IMAGE_REPO:$current_tag"
+            fi
           done
