@@ -23,6 +23,7 @@ import static com.solace.maas.ep.common.metrics.ObservabilityConstants.ORG_ID_TA
 import static com.solace.maas.ep.common.metrics.ObservabilityConstants.ORIGIN_ORG_ID_TAG;
 import static com.solace.maas.ep.common.metrics.ObservabilityConstants.SCAN_ID_TAG;
 import static com.solace.maas.ep.common.metrics.ObservabilityConstants.STATUS_TAG;
+import static com.solace.maas.ep.event.management.agent.logging.LogEvents.SCAN_FAILED;
 
 @Slf4j
 @Component
@@ -44,6 +45,9 @@ public class ScanStatusPublisher {
      * sc/ep/runtime/{orgId}/{runtimeAgentId}/scan/status/v1/{messagingServiceId}/{scanId}
      */
     public void sendOverallScanStatus(ScanStatusMessage message, Map<String, String> topicDetails) {
+        if (ScanStatus.FAILED.name().equals(message.getStatus()) || ScanStatus.TIMED_OUT.name().equals(message.getStatus())) {
+            log.warn(SCAN_FAILED, "Scan {} ended with status {}", message.getScanId(), message.getStatus());
+        }
         String scanId = topicDetails.get("scanId");
         String scanType = topicDetails.get("scanType");
         String status = topicDetails.get("status");

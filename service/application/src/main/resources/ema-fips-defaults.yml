@@ -15,3 +15,8 @@ management:
   endpoint:
     health:
       show-components: always
+logging:
+  console-in-json-format: true
+spring:
+  main:
+    banner-mode: "off"
