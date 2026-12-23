@@ -3,7 +3,8 @@
     <property name="LOG_LEVEL_PATTERN" value="%clr(%5p) %clr([%X{traceId:-}]){yellow}"/>
     <property resource="command-configs.properties"/>
     <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
-    <include resource="org/springframework/boot/logging/logback/console-appender.xml"/>
+    <springProperty name="CONSOLE_JSON" source="logging.console-in-json-format" defaultValue="false"/>
+    <include resource="logback-console-json-${CONSOLE_JSON}.xml"/>
     <appender name="SiftLogger" class="ch.qos.logback.classic.sift.SiftingAppender">
         <discriminator>
             <key>SCAN_ID</key>

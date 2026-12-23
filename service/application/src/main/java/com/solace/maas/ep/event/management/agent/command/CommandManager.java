@@ -42,6 +42,7 @@ import static com.solace.maas.ep.common.metrics.ObservabilityConstants.ORG_ID_TA
 import static com.solace.maas.ep.common.metrics.ObservabilityConstants.ORIGIN_ORG_ID_TAG;
 import static com.solace.maas.ep.common.metrics.ObservabilityConstants.STATUS_TAG;
 import static com.solace.maas.ep.event.management.agent.constants.Command.COMMAND_CORRELATION_ID;
+import static com.solace.maas.ep.event.management.agent.logging.LogEvents.CONFIG_PUSH_FAILED;
 import static com.solace.maas.ep.event.management.agent.plugin.command.model.CommandType.semp;
 import static com.solace.maas.ep.event.management.agent.plugin.command.model.CommandType.terraform;
 import static com.solace.maas.ep.event.management.agent.plugin.command.model.SempCommandConstants.SEMP_DELETE_OPERATION;
@@ -233,6 +234,10 @@ public class CommandManager {
     @SuppressWarnings("PMD.CognitiveComplexity")
     private void finalizeAndSendResponse(CommandRequest requestBO, EmaErrorCode emaErrorCodeOverride) {
         requestBO.determineStatus();
+        if (requestBO.getStatus() == JobStatus.error || requestBO.getStatus() == JobStatus.validation_error) {
+            log.warn(CONFIG_PUSH_FAILED, "Config push {} ended with status {}",
+                    requestBO.getCommandCorrelationId(), requestBO.getStatus());
+        }
         Map<String, String> topicVars = Map.of(
                 "orgId", requestBO.getOrgId(),
                 "runtimeAgentId", eventPortalProperties.getRuntimeAgentId(),
