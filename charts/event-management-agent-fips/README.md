@@ -138,7 +138,8 @@ The values you're most likely to set. `values.yaml` lists them all, with comment
 | `sempPasswords.secretName` | `ema-semp` | Secret with the SEMP passwords |
 | `sempPasswords.brokers` | `[]` | For each name, EMA gets `<name>_SOLACE_SEMP_PASSWORD` from key `<name>`. Variables with other names go in `extraEnv` |
 | `extraEnv`, `extraEnvFrom` | `[]` | Every other `${…}` variable in the connection file (for example a Kafka, schema registry or proxy password), and other environment variables |
-| `port` | `8180` | Must match `server.port` in the connection file; the health checks use it |
+| `port` | `8180` | Must match `server.port` in the connection file |
+| `managementPort` | `9464` | Port for health (`/actuator/health`) and metrics (`/actuator/prometheus`); the health checks use it |
 | `probes.enabled` | `true` | Startup, liveness and readiness checks on `/actuator/health` |
 | `resources` | 250m CPU and 1Gi memory requested, 2Gi memory limit | Java's heap is 60% of the memory limit (about 1.2Gi with 2Gi). The rest is for Java's other memory and for config push. If EMA runs out of memory, raise the limit |
 | `fipsCheck.enabled` | `true` | Stop the pod if the node isn't in FIPS mode. Turn off only to try the chart without FIPS nodes |

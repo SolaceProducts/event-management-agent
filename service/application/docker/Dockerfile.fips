@@ -264,4 +264,4 @@ ADD ${JAR_FILE} app.jar
 # - MaxRAMPercentage: heap = 60% of the container's memory limit (Java's default is 25%). The rest is for Java's
 #   other memory (metaspace, code cache, thread stacks) and for OpenTofu and the provider, one pair at a time during a
 #   config push. With the chart's 2Gi limit: about 1.2Gi heap, 800Mi for the rest.
-ENTRYPOINT [ "sh", "-c", "java -Djdk.tls.namedGroups=secp256r1,secp384r1 -XX:MaxRAMPercentage=60 $JAVA_OPTS -Djava.security.egd=file:/dev/./urandom -jar /opt/ema/app.jar $CMD_LINE_ARGS --spring.config.location=file:/config/ema.yml"]
+ENTRYPOINT [ "sh", "-c", "java -Djdk.tls.namedGroups=secp256r1,secp384r1 -XX:MaxRAMPercentage=60 $JAVA_OPTS -Djava.security.egd=file:/dev/./urandom -jar /opt/ema/app.jar $CMD_LINE_ARGS --spring.config.location=classpath:/ema-fips-defaults.yml,file:/config/ema.yml"]
