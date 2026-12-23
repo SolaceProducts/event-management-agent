@@ -26,7 +26,8 @@ class EMAApplicationTests {
     void metricsExportIsOffByDefault() {
         assertThat(EMAApplication.getDefault())
                 .containsEntry("management.statsd.metrics.export.enabled", "false")
-                .containsEntry("management.prometheus.metrics.export.enabled", "false");
+                .containsEntry("management.prometheus.metrics.export.enabled", "false")
+                .containsEntry("management.health.evmr.enabled", "false");
     }
 
     @Test

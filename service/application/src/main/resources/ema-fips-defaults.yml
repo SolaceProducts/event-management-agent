@@ -9,3 +9,9 @@ management:
     metrics:
       export:
         enabled: true
+  health:
+    evmr:
+      enabled: true
+  endpoint:
+    health:
+      show-components: always
