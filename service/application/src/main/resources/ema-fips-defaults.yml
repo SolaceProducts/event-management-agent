@@ -1,0 +1,11 @@
+management:
+  server:
+    port: 9464
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus
+  prometheus:
+    metrics:
+      export:
+        enabled: true

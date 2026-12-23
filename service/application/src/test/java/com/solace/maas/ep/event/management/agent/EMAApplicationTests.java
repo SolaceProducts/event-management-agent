@@ -23,6 +23,13 @@ class EMAApplicationTests {
     }
 
     @Test
+    void metricsExportIsOffByDefault() {
+        assertThat(EMAApplication.getDefault())
+                .containsEntry("management.statsd.metrics.export.enabled", "false")
+                .containsEntry("management.prometheus.metrics.export.enabled", "false");
+    }
+
+    @Test
     void startupContinuesWhenTheCaBundleInstalls() {
         assertThat(EMAApplication.installCaBundleTrustStore(() -> { })).isTrue();
     }
