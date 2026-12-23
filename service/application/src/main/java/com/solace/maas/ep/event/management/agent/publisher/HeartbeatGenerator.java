@@ -3,6 +3,7 @@ package com.solace.maas.ep.event.management.agent.publisher;
 import com.solace.maas.ep.common.messages.HeartbeatMessage;
 import com.solace.maas.ep.event.management.agent.config.SolaceConfiguration;
 import com.solace.maas.ep.event.management.agent.config.eventPortal.EventPortalProperties;
+import com.solace.maas.ep.event.management.agent.health.EventPortalLinkState;
 import com.solace.maas.ep.event.management.agent.plugin.jacoco.ExcludeFromJacocoGeneratedReport;
 import com.solace.maas.ep.event.management.agent.plugin.publisher.SolacePublisher;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -19,6 +20,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static com.solace.maas.ep.common.metrics.ObservabilityConstants.MAAS_EMA_HEARTBEAT_EVENT_SENT;
 import static com.solace.maas.ep.common.metrics.ObservabilityConstants.ORG_ID_TAG;
@@ -35,18 +37,22 @@ public class HeartbeatGenerator {
     private final String runtimeAgentVersion;
     private final MeterRegistry meterRegistry;
     private final EventPortalProperties eventPortalProperties;
+    private final EventPortalLinkState linkState;
+    private AtomicInteger heartbeatState;
 
     public HeartbeatGenerator(SolaceConfiguration solaceConfiguration,
                               EventPortalProperties eventPortalProperties,
                               SolacePublisher solacePublisher,
                               BuildProperties buildProperties,
-                              MeterRegistry meterRegistry) {
+                              MeterRegistry meterRegistry,
+                              EventPortalLinkState linkState) {
         this.solacePublisher = solacePublisher;
         this.runtimeAgentId = eventPortalProperties.getRuntimeAgentId();
         topic = solaceConfiguration.getTopicPrefix() + "heartbeat/v1";
         this.runtimeAgentVersion = getFormattedVersion(buildProperties.getVersion());
         this.meterRegistry = meterRegistry;
         this.eventPortalProperties = eventPortalProperties;
+        this.linkState = linkState;
     }
 
     @Scheduled(fixedRate = 5000)
@@ -54,10 +60,17 @@ public class HeartbeatGenerator {
         HeartbeatMessage message = new HeartbeatMessage(runtimeAgentId, Instant.now().toString(), runtimeAgentVersion);
         message.setOrgId(eventPortalProperties.getOrganizationId());
         boolean result = solacePublisher.publish(message, topic);
-        logHealthMetric(message, result);
+        logHealthMetric(message, result && linkState.isConnected());
     }
 
     private void logHealthMetric(HeartbeatMessage message, boolean isHealthy) {
+        if (heartbeatState == null) {
+            heartbeatState = meterRegistry.gauge(MAAS_EMA_HEARTBEAT_EVENT_SENT, heartbeatTags(message), new AtomicInteger());
+        }
+        heartbeatState.set(isHealthy ? 1 : 0);
+    }
+
+    private List<Tag> heartbeatTags(HeartbeatMessage message) {
         List<Tag> tags = new ArrayList<>();
         if (Objects.nonNull(message.getOrgId())) {
             tags.add(Tag.of(ORG_ID_TAG, message.getOrgId()));
@@ -67,7 +80,7 @@ public class HeartbeatGenerator {
             tags.add(Tag.of("public_cema",  StringUtils.equals(eventPortalProperties.getOrganizationId(), "*") ? "true" : "false"));
             tags.add(Tag.of("cema_id",  eventPortalProperties.getRuntimeAgentId()));
         }
-        meterRegistry.gauge(MAAS_EMA_HEARTBEAT_EVENT_SENT, tags, isHealthy ? 1 : 0);
+        return tags;
     }
 
     private String getFormattedVersion(String version) {
